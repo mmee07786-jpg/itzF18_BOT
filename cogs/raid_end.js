@@ -1,6 +1,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
+const idModule = require('./id.js');
 
 const DATA_FILE = path.join(__dirname, '../raid_data.json');
 const EMBED_COLOR = 0x8B0000;
@@ -247,6 +248,9 @@ module.exports = {
                 }
             }
         }
+
+        // ✅ تحديث ستريك الرايد للمشاركين
+        idModule.recordRaidStreak(data[gid], uids.filter(u => !blacklist.includes(u)));
 
         saveRaidData(data);
 
