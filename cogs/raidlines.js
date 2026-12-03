@@ -2,6 +2,10 @@
 const {
   SlashCommandBuilder,
   PermissionFlagsBits,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
@@ -9,8 +13,9 @@ const path = require('path');
 const DATA_FILE = path.join(__dirname, '..', 'data', 'raidlines.json');
 const TOTAL = 40;      // عدد الاينات
 const PER_BLOCK = 10;  // كل كم لاين يجي فاصل
+const DEFAULT_PING = '@everyone @here';
 
-// ---------- تخزين ----------
+// ---------- تخزين (كل سيرفر له بياناته المستقلة حسب guildId) ----------
 function load() {
   try { return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { return {}; }
 }
@@ -19,22 +24,73 @@ function save(db) {
   fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
 }
 function getGuild(db, id) {
-  if (!db[id]) db[id] = { clan: 'CLAN', lines: {}, channelId: null, messageId: null };
+  if (!db[id]) db[id] = { clan: 'CLAN', lines: {}, channelId: null, messageId: null, ping: DEFAULT_PING };
   return db[id];
 }
+function getPing(g) {
+  return typeof g.ping === 'string' ? g.ping : DEFAULT_PING;
+}
 
-// ---------- بناء الرسالة ----------
-function buildText(g) {
-  const sep = '─── ─── ─── ─── ─── ─── ─── ─── ───';
-  let out = `                      🔥  RAID LINES [${g.clan}] 🔥\n\n${sep}\n\n`;
+// ---------- بناء الايمبد ----------
+function buildEmbed(g) {
+  const sep = '─── ─── ─── ─── ─── ─── ─── ───';
+  let desc = `${sep}\n\n`;
   for (let i = 1; i <= TOTAL; i++) {
     const n = String(i).padStart(2, '0');
     const v = g.lines[i];
-    out += `▸ Q${n} ──${v ? ' ' + v : ''}\n`;
-    if (i % PER_BLOCK === 0) out += `\n${sep}\n\n`;
+    desc += `▸ **Q${n}** ──${v ? ' ' + v : ''}\n`;
+    if (i % PER_BLOCK === 0) desc += `\n${sep}\n\n`;
   }
-  out += `@everyone @here ping\n\nTell me your line if you are not listed.\n\n└────────────────────────────┘`;
-  return out;
+  desc += `*Tell me your line if you are not listed.*`;
+
+  return new EmbedBuilder()
+    .setColor(0xff5500)
+    .setTitle(`🔥  RAID LINES [${g.clan}]  🔥`)
+    .setDescription(desc)
+    .addFields(
+      {
+        name: '📖 How to use',
+        value:
+          `\`!q1 @user\` → put a member in line 1 (any line 1–${TOTAL})\n` +
+          `\`!q @user\` → remove that member from the list\n` +
+          `\`!q4 name\` → use a plain-text name instead of a mention\n` +
+          `A new \`!q<number>\` on a taken line replaces its owner.`,
+      },
+      {
+        name: '🔐 Who can use it',
+        value: 'Only admins with the **Manage Server** permission.',
+      },
+      {
+        name: '⚙️ Slash commands (admins)',
+        value:
+          '`/raid-lines send` · send this message\n' +
+          '`/raid-lines clan` · change clan name\n' +
+          '`/raid-lines set` · set a line\n' +
+          '`/raid-lines clear` · empty one line\n' +
+          '`/raid-lines reset` · empty all lines\n' +
+          '`/raid-lines ping` · choose who the bot pings',
+      },
+    )
+    .setFooter({ text: `RAID LINES • ${g.clan}` });
+}
+
+function buildButtons() {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('rl_clear')
+      .setLabel('Clear All')
+      .setEmoji('🗑️')
+      .setStyle(ButtonStyle.Danger),
+  );
+}
+
+// منشن الرسالة عند الإرسال (البنك الوحيد)
+function sendMentions(g) {
+  const p = getPing(g);
+  const parse = [];
+  if (/@everyone|@here/.test(p)) parse.push('everyone');
+  const roles = [...p.matchAll(/<@&(\d+)>/g)].map(m => m[1]);
+  return { parse, roles };
 }
 
 async function refreshMessage(client, g) {
@@ -43,8 +99,9 @@ async function refreshMessage(client, g) {
     const ch = await client.channels.fetch(g.channelId);
     const msg = await ch.messages.fetch(g.messageId);
     await msg.edit({
-      content: buildText(g),
-      components: [], // بدون أزرار
+      content: getPing(g) || null,
+      embeds: [buildEmbed(g)],
+      components: [buildButtons()],
       allowedMentions: { parse: [] }, // التعديل ما يسوي بنك لأحد
     });
     return true;
@@ -59,6 +116,10 @@ function parseValue(raw) {
   if (m) return `<@${m[1]}>`;
   if (/^\d{15,20}$/.test(v)) return `<@${v}>`;
   return v;
+}
+
+function isAdmin(i) {
+  return i.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
 }
 
 // ---------- أوامر !q ----------
@@ -138,7 +199,16 @@ module.exports = {
       .addStringOption(o => o.setName('name').setDescription('أو اسم نصي مثل itzf18')))
     .addSubcommand(s => s.setName('clear').setDescription('تفريغ لاين')
       .addIntegerOption(o => o.setName('line').setDescription('رقم اللاين').setMinValue(1).setMaxValue(TOTAL).setRequired(true)))
-    .addSubcommand(s => s.setName('reset').setDescription('تفريغ كل الاينات')),
+    .addSubcommand(s => s.setName('reset').setDescription('تفريغ كل الاينات'))
+    .addSubcommand(s => s.setName('ping').setDescription('تحديد المنشن اللي ينرسل مع الرسالة بدل everyone/here')
+      .addRoleOption(o => o.setName('role').setDescription('رتبة تنمنشن'))
+      .addStringOption(o => o.setName('type').setDescription('أو اختر نوع المنشن')
+        .addChoices(
+          { name: '@everyone', value: 'everyone' },
+          { name: '@here', value: 'here' },
+          { name: '@everyone + @here', value: 'both' },
+          { name: 'بدون منشن', value: 'none' },
+        ))),
 
   handleMessage,
 
@@ -150,9 +220,10 @@ module.exports = {
     if (sub === 'send') {
       g.clan = interaction.options.getString('clan');
       const msg = await interaction.channel.send({
-        content: buildText(g),
-        components: [],
-        allowedMentions: { parse: ['everyone'] }, // هنا يسوي بنك مرة وحدة عند الإرسال
+        content: getPing(g) || undefined,
+        embeds: [buildEmbed(g)],
+        components: [buildButtons()],
+        allowedMentions: sendMentions(g), // هنا يسوي بنك مرة وحدة عند الإرسال
       });
       g.channelId = msg.channelId;
       g.messageId = msg.id;
@@ -176,7 +247,11 @@ module.exports = {
       g.lines[line] = val;
       save(db);
       await refreshMessage(interaction.client, g);
-      return interaction.reply({ content: `✅ Q${String(line).padStart(2, '0')} ← ${val}`, ephemeral: true });
+      return interaction.reply({
+        content: `✅ Q${String(line).padStart(2, '0')} ← ${val}`,
+        ephemeral: true,
+        allowedMentions: { parse: [] },
+      });
     }
 
     if (sub === 'clear') {
@@ -193,12 +268,69 @@ module.exports = {
       await refreshMessage(interaction.client, g);
       return interaction.reply({ content: '✅ تفرغت كل الاينات.', ephemeral: true });
     }
+
+    if (sub === 'ping') {
+      const role = interaction.options.getRole('role');
+      const type = interaction.options.getString('type');
+      if (!role && !type) {
+        return interaction.reply({ content: '❌ اختر رتبة أو نوع المنشن.', ephemeral: true });
+      }
+      if (role) g.ping = `<@&${role.id}>`;
+      else if (type === 'everyone') g.ping = '@everyone';
+      else if (type === 'here') g.ping = '@here';
+      else if (type === 'both') g.ping = '@everyone @here';
+      else g.ping = '';
+      save(db);
+      await refreshMessage(interaction.client, g);
+      return interaction.reply({
+        content: `✅ المنشن صار: ${g.ping || 'بدون منشن'}\n(ينطبق على الرسالة الجاية عند /raid-lines send)`,
+        ephemeral: true,
+        allowedMentions: { parse: [] },
+      });
+    }
   },
 
-  // للرسائل القديمة اللي ممكن لسا بيها الزر
+  // ---------- الأزرار ----------
   async handleComponent(interaction) {
+    if (!interaction.isButton()) {
+      return interaction.reply({ content: 'ℹ️ انلغت هذي النافذة. استخدم `!q1 @user` و `!q @user`.', ephemeral: true });
+    }
+
+    // زر: Clear All (يطلب تأكيد)
+    if (interaction.customId === 'rl_clear') {
+      if (!isAdmin(interaction)) {
+        return interaction.reply({ content: '❌ Admins only.', ephemeral: true });
+      }
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('rl_clear_yes').setLabel('Yes, clear all').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('rl_clear_no').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+      );
+      return interaction.reply({
+        content: '⚠️ Clear **all** lines? This cannot be undone.',
+        components: [row],
+        ephemeral: true,
+      });
+    }
+
+    if (interaction.customId === 'rl_clear_yes') {
+      if (!isAdmin(interaction)) {
+        return interaction.reply({ content: '❌ Admins only.', ephemeral: true });
+      }
+      const db = load();
+      const g = getGuild(db, interaction.guildId);
+      g.lines = {};
+      save(db);
+      await refreshMessage(interaction.client, g);
+      return interaction.update({ content: '✅ All lines cleared.', components: [] });
+    }
+
+    if (interaction.customId === 'rl_clear_no') {
+      return interaction.update({ content: 'Cancelled.', components: [] });
+    }
+
+    // أي زر قديم (مثل rl_edit)
     return interaction.reply({
-      content: 'ℹ️ الزر انلغى. استخدم `!q1 @user` للإضافة و `!q @user` للحذف.',
+      content: 'ℹ️ هذا الزر انلغى. استخدم `!q1 @user` للإضافة و `!q @user` للحذف.',
       ephemeral: true,
     });
   },
