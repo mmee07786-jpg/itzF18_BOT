@@ -18,6 +18,8 @@ const cloneModule = require('./cogs/clone.js'); // ✅ ربط نسخ الروم�
 const messengerModule = require('./cogs/messenger.js'); // ✅ الأمر !mss (إرسال رسائل خاص/سيرفر)
 const raidLinesModule = require('./cogs/raidlines.js'); // ✅ أمر /raid-lines (لاينات الرايد)
 
+const idModule = require('./cogs/id.js'); // ✅ أمر /id و !id
+
 // يدعم الحالتين: module.exports = MemberStats  أو  module.exports = { MemberStats, ... }
 const MemberStatsClass = memberStatsModule.MemberStats || memberStatsModule;
 
@@ -96,7 +98,7 @@ client.once('ready', async () => {
 
     // ✅ تسجيل أوامر memberStats تلقائياً (مثل set-raid-role) لو الملف يصدّرها
     try {
-        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand }]) {
+        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, idModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand }]) {
             for (const val of Object.values(mod)) {
                 if (val && typeof val === 'object' && typeof val.toJSON === 'function' && val.name) {
                     await client.application.commands.create(val.toJSON());
@@ -172,6 +174,17 @@ client.on('messageCreate', async message => {
             console.error("خطأ في أوامر لاينات الرايد (!q):", e);
         }
         return;
+    }
+
+    // ✅ عداد الرسائل + أمر !id
+    try {
+        idModule.countMessage(message);
+        if (message.guild && /^!id(\s|$)/i.test(message.content)) {
+            await idModule.handleMessage(message);
+            return;
+        }
+    } catch (e) {
+        console.error("خطأ في أمر !id:", e);
     }
 
     // ✅ نظام الكلمات الممنوعة
@@ -362,6 +375,9 @@ client.on('interactionCreate', async interaction => {
             }
             else if (interaction.commandName === 'clear') {
                 await clearModule.handleClear(interaction);
+            }
+            else if (interaction.commandName === 'id') {
+                await idModule.handleSlash(interaction);
             }
             else if (interaction.commandName === 'i') {
                 await ownerToolsModule.handleI(interaction);
