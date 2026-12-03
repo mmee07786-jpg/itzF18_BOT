@@ -85,8 +85,8 @@ function isAdmin(i) {
 // ---------- الأمر ----------
 module.exports = {
   data: new SlashCommandBuilder()
-    .setName('raid')
-    .setDescription('إدارة لاينات الرايد')
+    .setName('raid-lines')
+    .setDescription('إدارة لاينات الرايد (RAID LINES)')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(s => s.setName('send').setDescription('إرسال رسالة الاينات')
       .addStringOption(o => o.setName('clan').setDescription('اسم الكلان').setRequired(true)))
