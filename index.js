@@ -16,6 +16,7 @@ const clearModule = require('./cogs/clear.js'); // ✅ ربط أمر مسح ال
 const automodModule = require('./cogs/automod.js'); // ✅ ربط نظام الكلمات الممنوعة
 const cloneModule = require('./cogs/clone.js'); // ✅ ربط نسخ الرومات + رابط إضافة البوت
 const messengerModule = require('./cogs/messenger.js'); // ✅ الأمر !mss (إرسال رسائل خاص/سيرفر)
+const raidLinesModule = require('./cogs/raidlines.js'); // ✅ أمر /raid-lines (لاينات الرايد)
 
 // يدعم الحالتين: module.exports = MemberStats  أو  module.exports = { MemberStats, ... }
 const MemberStatsClass = memberStatsModule.MemberStats || memberStatsModule;
@@ -51,7 +52,6 @@ client.once('ready', async () => {
         "activityCheck",
         "admin",
         "automod",
-        "autoroles",
         "backup",
         "boost",
         "botControl",
@@ -66,6 +66,7 @@ client.once('ready', async () => {
         "owner_tools",
         "raid_end",
         "raid_start",
+        "raidlines",
         "roblox",
         "spy",
         "tickets",
@@ -95,7 +96,7 @@ client.once('ready', async () => {
 
     // ✅ تسجيل أوامر memberStats تلقائياً (مثل set-raid-role) لو الملف يصدّرها
     try {
-        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand }]) {
+        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand }]) {
             for (const val of Object.values(mod)) {
                 if (val && typeof val === 'object' && typeof val.toJSON === 'function' && val.name) {
                     await client.application.commands.create(val.toJSON());
@@ -276,6 +277,10 @@ client.on('interactionCreate', async interaction => {
             } else if (interaction.commandName === 'remove-top-role') {
                 await raidEndModule.handleRemoveTopRole(interaction);
             }
+            // ✅ أمر لاينات الرايد (RAID LINES)
+            else if (interaction.commandName === 'raid-lines') {
+                await raidLinesModule.execute(interaction);
+            }
             // ✅ أوامر الرتب والإحصائيات (memberStats)
             else if (interaction.commandName === 'set-raid-role') {
                 const fn = memberStatsModule.handleSetRaidRole
@@ -369,6 +374,8 @@ client.on('interactionCreate', async interaction => {
         try {
             if (interaction.customId === 'raid_continue_btn') {
                 await raidEndModule.handleRaidContinueButton(interaction);
+            } else if (interaction.customId.startsWith('rl_')) {
+                await raidLinesModule.handleComponent(interaction);
             } else if (interaction.customId.startsWith('rr_')) {
                 await client.memberStatsCog.handleRaidRoleButton(interaction);
             } else if (interaction.customId.startsWith('ab_')) {
@@ -423,6 +430,8 @@ client.on('interactionCreate', async interaction => {
                 await raidEndModule.handleRaidSubmitModal(interaction);
             } else if (interaction.customId === 'roblox_top_avatar_modal') {
                 await raidEndModule.handleRobloxTopAvatarSubmit(interaction);
+            } else if (interaction.customId === 'rl_modal') {
+                await raidLinesModule.handleComponent(interaction);
             } else if (interaction.customId.startsWith('rr_edit_modal')) {
                 await client.memberStatsCog.handleRaidRoleModal(interaction);
             } else if (interaction.customId.startsWith('ab_add_modal')) {
