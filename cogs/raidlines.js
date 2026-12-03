@@ -47,7 +47,7 @@ function buildText(g) {
 function buildButtons() {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setCustomId('raid_edit')
+      .setCustomId('rl_edit')
       .setLabel('تعديل الاينات')
       .setEmoji('✏️')
       .setStyle(ButtonStyle.Primary),
@@ -156,7 +156,7 @@ module.exports = {
   // ---------- الأزرار والمودال ----------
   async handleComponent(interaction) {
     // زر التعديل
-    if (interaction.isButton() && interaction.customId === 'raid_edit') {
+    if (interaction.isButton() && interaction.customId === 'rl_edit') {
       if (!isAdmin(interaction)) {
         return interaction.reply({ content: '❌ هذا الزر للإداريين فقط.', ephemeral: true });
       }
@@ -164,7 +164,7 @@ module.exports = {
       const g = getGuild(db, interaction.guildId);
 
       // ايمد بالاينات الحالية + المودال يفتح للتعديل
-      const modal = new ModalBuilder().setCustomId('raid_modal').setTitle('تعديل الاينات');
+      const modal = new ModalBuilder().setCustomId('rl_modal').setTitle('تعديل الاينات');
       const current = Object.entries(g.lines)
         .sort((a, b) => a[0] - b[0])
         .map(([k, v]) => `${k} ${v}`)
@@ -185,7 +185,7 @@ module.exports = {
     }
 
     // استلام المودال
-    if (interaction.isModalSubmit() && interaction.customId === 'raid_modal') {
+    if (interaction.isModalSubmit() && interaction.customId === 'rl_modal') {
       if (!isAdmin(interaction)) {
         return interaction.reply({ content: '❌ للإداريين فقط.', ephemeral: true });
       }
