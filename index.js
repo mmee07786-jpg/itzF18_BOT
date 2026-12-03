@@ -164,6 +164,16 @@ client.on('messageCreate', async message => {
         return;
     }
 
+    // ✅ أوامر لاينات الرايد: !q1 @user (إضافة) / !q @user (حذف)
+    if (message.guild && /^!q(\d{1,2})?(\s|$)/i.test(message.content)) {
+        try {
+            await raidLinesModule.handleMessage(message);
+        } catch (e) {
+            console.error("خطأ في أوامر لاينات الرايد (!q):", e);
+        }
+        return;
+    }
+
     // ✅ نظام الكلمات الممنوعة
     try {
         await automodModule.handleMessage(message);
