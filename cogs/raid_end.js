@@ -80,25 +80,54 @@ class RaidEndInfoModal extends ModalBuilder {
     }
 }
 
-// النافذة الثانية (المنشنات وروابط الإثبات)
+// النافذة الثانية (RAID MANAGED BY + MVPS + SUPER MVPS + Note + الإثبات)
 class RaidSubmitModal extends ModalBuilder {
     constructor() {
         super();
-        this.setTitle("👥 | MVPs & Media").setCustomId("raid_submit_modal");
+        this.setTitle("👥 | MVPs & Notes").setCustomId("raid_submit_modal");
+
+        const managedBy = new TextInputBuilder()
+            .setCustomId("managed_by")
+            .setLabel("RAID MANAGED BY (منشن) - فارغ = أنت")
+            .setStyle(TextInputStyle.Short)
+            .setRequired(false)
+            .setMaxLength(200);
 
         const mvpsInput = new TextInputBuilder()
             .setCustomId("mvps_input")
-            .setLabel("MVPs (منشنات الأعضاء)")
+            .setLabel("MVPs / SWAPS (LINE + منشن لكل سطر)")
             .setStyle(TextInputStyle.Paragraph)
-            .setRequired(true);
+            .setRequired(true)
+            .setMaxLength(1200)
+            .setPlaceholder("Q01 @user\nQ02 @user");
+
+        const superMvps = new TextInputBuilder()
+            .setCustomId("super_mvps")
+            .setLabel("SUPER MVPs (منشن)")
+            .setStyle(TextInputStyle.Paragraph)
+            .setRequired(false)
+            .setMaxLength(500);
+
+        const noteInput = new TextInputBuilder()
+            .setCustomId("note_input")
+            .setLabel("Note")
+            .setStyle(TextInputStyle.Paragraph)
+            .setRequired(false)
+            .setMaxLength(600);
 
         const mediaLinks = new TextInputBuilder()
             .setCustomId("media_links")
             .setLabel("Media Link (رابط الصورة / Proof)")
-            .setStyle(TextInputStyle.Paragraph)
+            .setStyle(TextInputStyle.Short)
             .setRequired(false);
 
-        this.addComponents(new ActionRowBuilder().addComponents(mvpsInput), new ActionRowBuilder().addComponents(mediaLinks));
+        this.addComponents(
+            new ActionRowBuilder().addComponents(managedBy),
+            new ActionRowBuilder().addComponents(mvpsInput),
+            new ActionRowBuilder().addComponents(superMvps),
+            new ActionRowBuilder().addComponents(noteInput),
+            new ActionRowBuilder().addComponents(mediaLinks)
+        );
     }
 }
 
@@ -151,13 +180,13 @@ module.exports = {
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
                 .setCustomId("raid_continue_btn")
-                .setLabel("متابعة (MVPs & Media)")
+                .setLabel("متابعة (MANAGED BY / MVPs / Note)")
                 .setEmoji("➡️")
                 .setStyle(ButtonStyle.Primary)
         );
 
         await interaction.reply({
-            content: "✅ | تم حفظ المعلومات الأساسية. اضغط الزر لإكمال MVPs والإثبات (خلال 10 دقائق):",
+            content: "✅ | تم حفظ المعلومات الأساسية. اضغط الزر لإكمال باقي الرسالة (خلال 10 دقائق):",
             components: [row],
             ephemeral: true
         });
@@ -190,12 +219,19 @@ module.exports = {
         if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
 
         data[gid].win_streak = (data[gid].win_streak || 0) + 1;
-        const streak = data[gid].win_streak;
 
+        const managedBy = (interaction.fields.getTextInputValue("managed_by") || "").trim() || interaction.user.toString();
         const mvpsText = interaction.fields.getTextInputValue("mvps_input");
+        const superText = (interaction.fields.getTextInputValue("super_mvps") || "").trim();
+        const noteText = (interaction.fields.getTextInputValue("note_input") || "").trim();
         const mediaText = interaction.fields.getTextInputValue("media_links");
 
-        const uids = [...mvpsText.matchAll(/<@!?(\d+)>/g)].map(m => m[1]);
+        // نحسب النقاط لكل شخص منشنوه بالـ MVPs أو الـ SUPER MVPs (مرة وحدة لكل شخص)
+        const mentionRe = /<@!?(\d+)>/g;
+        const uids = [...new Set([
+            ...[...mvpsText.matchAll(mentionRe)].map(m => m[1]),
+            ...[...superText.matchAll(mentionRe)].map(m => m[1])
+        ])];
         const blacklist = data[gid].blacklist || [];
         const statsCog = interaction.client.memberStatsCog;
 
@@ -214,19 +250,28 @@ module.exports = {
 
         saveRaidData(data);
 
-        let content = `╭─〔 𝐒𝐂𝐎𝐑𝐄 〕─╮\n\n**𝐑𝐀𝐈𝐃:**\n╰➤${rn}\n\n**𝐄𝐍𝐄𝐌𝐘:**\n╰➤${en}\n\n**𝐀𝐋𝐋𝐘:**\n╰➤${al}\n\n**𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍:**\n╰➤${dur}\n\n**𝐒𝐓𝐀𝐓𝐔𝐒:**\n╰➤${st}\n\n**𝐌𝐕𝐏𝐒:**\n╰➤ ${mvpsText}\n\n`;
+        const content =
+            `╭─〔 𝐒𝐂𝐎𝐑𝐄 〕─╮\n\n\n` +
+            `𝐑𝐀𝐈𝐃:\n╰➤ ${rn}\n\n` +
+            `𝐄𝐍𝐄𝐌𝐘:\n╰➤ ${en}\n\n` +
+            `𝐀𝐋𝐋𝐘:\n╰➤ ${al}\n\n` +
+            `𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍:\n╰➤ ${dur}\n\n` +
+            `𝐒𝐓𝐀𝐓𝐔𝐒:\n╰➤ ${st}\n\n` +
+            `#   RAID MANGED BY:  ${managedBy}\n\n\n` +
+            `𝐌𝐕𝐏𝐒:/**LINE mvps/swaps**\n╰➤ ${mvpsText}\n\n\n` +
+            `#    SUPER 𝐌𝐕𝐏𝐒 :  ${superText || "—"}\n\n` +
+            `𝐍𝐨𝐭𝐞 : ${noteText || "—"}\n\n` +
+            `**AND ALL IN THE SS**\n` +
+            `╰────────────────╯`;
+
         let imgUrl = GIF_BANNER_URL;
         const mval = mediaText ? mediaText.trim() : "";
         if (mval && mval.toLowerCase() !== "skip") {
             const urls = mval.match(/https?:\/\/[^\s]+/g);
-            if (urls && urls.length > 0) {
-                imgUrl = urls[0];
-                content += `**𝐏𝐑𝐎𝐎𝐅:**\n╰➤ ${mval}\n\n`;
-            }
+            if (urls && urls.length > 0) imgUrl = urls[0];
         }
-        content += `🔥 **Win Streak:** \`${streak} in a row\`\n\n╰────────────────╯`;
 
-        const emb = new EmbedBuilder().setColor(EMBED_COLOR).setDescription(content);
+        const emb = new EmbedBuilder().setColor(EMBED_COLOR).setDescription(content.slice(0, 4096));
         emb.setImage(imgUrl);
         emb.setFooter({ text: `Ended by ${interaction.user.tag} | VLX` });
 
