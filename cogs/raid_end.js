@@ -12,6 +12,10 @@ const BYPASS_IDS = new Set([OWNER_ID, "1182323811341840447"]);
 const adminCooldows = new Map();
 const pendingRaids = new Map(); // بيانات النافذة الأولى بانتظار النافذة الثانية
 
+function newGuildData() {
+    return { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [], top_roles: {} };
+}
+
 function loadRaidData() {
     if (fs.existsSync(DATA_FILE)) {
         try {
@@ -22,6 +26,7 @@ function loadRaidData() {
                     if (!d[g].member_countries) d[g].member_countries = {};
                     if (!d[g].custom_avatars) d[g].custom_avatars = {};
                     if (!d[g].blacklist) d[g].blacklist = [];
+                    if (!d[g].top_roles) d[g].top_roles = {};
                 }
             }
             return d;
@@ -160,7 +165,7 @@ module.exports = {
 
         const gid = interaction.guildId;
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
         data[gid].custom_avatars[num.toString()] = link;
         saveRaidData(data);
 
@@ -217,7 +222,7 @@ module.exports = {
         await interaction.deferReply({ ephemeral: true });
         const gid = interaction.guildId;
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].win_streak = (data[gid].win_streak || 0) + 1;
 
@@ -261,9 +266,9 @@ module.exports = {
             `𝐀𝐋𝐋𝐘:\n╰➤ ${al}\n\n` +
             `𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍:\n╰➤ ${dur}\n\n` +
             `𝐒𝐓𝐀𝐓𝐔𝐒:\n╰➤ ${st}\n\n` +
-            `#   RAID MANGED BY:  ${managedBy}\n\n\n` +
+            `#   RAID MANGED BY:\n╰➤ ${managedBy}\n\n\n` +
             `𝐌𝐕𝐏𝐒:/**LINE mvps/swaps**\n╰➤ ${mvpsText}\n\n\n` +
-            `#    SUPER 𝐌𝐕𝐏𝐒 :  ${superText || "—"}\n\n` +
+            `#    SUPER 𝐌𝐕𝐏𝐒 :\n╰➤ ${superText || "—"}\n\n` +
             `𝐍𝐨𝐭𝐞 : ${noteText || "—"}\n\n` +
             `**AND ALL IN THE SS**\n` +
             `╰────────────────╯`;
@@ -365,6 +370,97 @@ module.exports = {
         .addUserOption(o => o.setName('member').setDescription('العضو (اختياري)').setRequired(false))
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
+    // ✅ أوامر رتب التوب (index.js يسجلها تلقائياً من هنا)
+    setTopRoleCommand: new SlashCommandBuilder()
+        .setName('set-top-role')
+        .setDescription('تعيين رتبة لتوب معين (تنعطى لصاحب التوب تلقائياً)')
+        .addIntegerOption(o => o.setName('top_number').setDescription('رقم التوب (1-20)').setRequired(true).setMinValue(1).setMaxValue(20))
+        .addRoleOption(o => o.setName('role').setDescription('الرتبة').setRequired(true))
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+    removeTopRoleCommand: new SlashCommandBuilder()
+        .setName('remove-top-role')
+        .setDescription('إزالة رتبة توب معين')
+        .addIntegerOption(o => o.setName('top_number').setDescription('رقم التوب (1-20)').setRequired(true).setMinValue(1).setMaxValue(20))
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+    async handleSetTopRole(interaction) {
+        if (!BYPASS_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+            await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
+            return;
+        }
+        const gid = interaction.guildId;
+        const num = interaction.options.getInteger('top_number');
+        const role = interaction.options.getRole('role');
+        const data = loadRaidData();
+        if (!data[gid]) data[gid] = newGuildData();
+        if (!data[gid].top_roles) data[gid].top_roles = {};
+
+        data[gid].top_roles[num.toString()] = role.id;
+        saveRaidData(data);
+
+        await interaction.reply({ content: `✅ | تم تعيين ${role} للتوب رقم \`${num}\``, ephemeral: true, allowedMentions: { parse: [] } });
+        await module.exports.syncTopRoles(interaction.guild).catch(e => console.error("خطأ في syncTopRoles:", e));
+    },
+
+    async handleRemoveTopRole(interaction) {
+        if (!BYPASS_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+            await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
+            return;
+        }
+        const gid = interaction.guildId;
+        const num = interaction.options.getInteger('top_number');
+        const data = loadRaidData();
+
+        if (data[gid] && data[gid].top_roles && data[gid].top_roles[num.toString()]) {
+            const roleId = data[gid].top_roles[num.toString()];
+            delete data[gid].top_roles[num.toString()];
+            saveRaidData(data);
+
+            await interaction.deferReply({ ephemeral: true });
+            const role = interaction.guild.roles.cache.get(roleId);
+            if (role) {
+                for (const m of role.members.values()) {
+                    await m.roles.remove(role).catch(() => {});
+                }
+            }
+            await interaction.editReply({ content: `✅ | تم إزالة رتبة التوب رقم \`${num}\`` });
+            return;
+        }
+        await interaction.reply({ content: `❌ | ما في رتبة مسجلة للتوب رقم \`${num}\`.`, ephemeral: true });
+    },
+
+    // يعطي الرتبة لصاحب التوب ويشيلها من غيره
+    async syncTopRoles(guild) {
+        const data = loadRaidData();
+        const g = data[guild.id];
+        if (!g || !g.top_roles || Object.keys(g.top_roles).length === 0) return;
+
+        const blacklist = g.blacklist || [];
+        const sorted = Object.entries(g.raider_stats || {})
+            .filter(([u, c]) => !blacklist.includes(u) && c > 0)
+            .sort((a, b) => b[1] - a[1]);
+
+        await guild.members.fetch().catch(() => {});
+
+        for (const [num, roleId] of Object.entries(g.top_roles)) {
+            const role = guild.roles.cache.get(roleId);
+            if (!role) continue;
+            const entry = sorted[parseInt(num, 10) - 1];
+            const targetId = entry ? entry[0] : null;
+
+            for (const m of role.members.values()) {
+                if (m.id !== targetId) await m.roles.remove(role).catch(() => {});
+            }
+            if (targetId) {
+                const member = guild.members.cache.get(targetId) || await guild.members.fetch(targetId).catch(() => null);
+                if (member && !member.roles.cache.has(roleId)) {
+                    await member.roles.add(role).catch(() => {});
+                }
+            }
+        }
+    },
+
     async updateSingleBoard(client, gid, guild, startIdx, endIdx, channelKey, msgKey) {
         const data = loadRaidData();
         if (!data[gid]) return;
@@ -431,13 +527,14 @@ module.exports = {
     async updateAllTops(client, gid, guild) {
         await module.exports.updateSingleBoard(client, gid, guild, 0, 10, "top10_channel_id", "top10_message_id");
         await module.exports.updateSingleBoard(client, gid, guild, 10, 20, "top20_channel_id", "top20_message_id");
+        await module.exports.syncTopRoles(guild).catch(e => console.error("خطأ في syncTopRoles:", e));
     },
 
     async handleSetTop10Channel(interaction) {
         const gid = interaction.guildId;
         const channel = interaction.options.getChannel('channel');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].top10_channel_id = channel.id;
         delete data[gid].top10_message_id;
@@ -451,7 +548,7 @@ module.exports = {
         const gid = interaction.guildId;
         const channel = interaction.options.getChannel('channel');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].top20_channel_id = channel.id;
         delete data[gid].top20_message_id;
@@ -470,7 +567,7 @@ module.exports = {
         const member = interaction.options.getMember('member');
         const countryValue = interaction.options.getString('country_value');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].member_countries[member.id] = countryValue.trim();
         saveRaidData(data);
@@ -504,7 +601,7 @@ module.exports = {
         const gid = interaction.guildId;
         const username = interaction.options.getString('username');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].roblox_users[interaction.user.id] = username.trim();
         saveRaidData(data);
@@ -518,7 +615,7 @@ module.exports = {
         const member = interaction.options.getMember('member');
         const username = interaction.options.getString('username');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].roblox_users[member.id] = username.trim();
         saveRaidData(data);
@@ -599,7 +696,7 @@ module.exports = {
         const member = interaction.options.getMember('member');
         const amount = interaction.options.getInteger('amount');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         const current = data[gid].raider_stats[member.id] || 0;
         const newTotal = current + amount;
@@ -624,7 +721,7 @@ module.exports = {
         const member = interaction.options.getMember('member');
         const amount = interaction.options.getInteger('amount');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         data[gid].raider_stats[member.id] = amount;
         saveRaidData(data);
@@ -660,7 +757,7 @@ module.exports = {
         const gid = interaction.guildId;
         const member = interaction.options.getMember('member');
         const data = loadRaidData();
-        if (!data[gid]) data[gid] = { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [] };
+        if (!data[gid]) data[gid] = newGuildData();
 
         if (member) {
             data[gid].raider_stats[member.id] = 0;
