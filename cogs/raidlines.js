@@ -2,13 +2,6 @@
 const {
   SlashCommandBuilder,
   PermissionFlagsBits,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle,
-  EmbedBuilder,
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
@@ -44,16 +37,6 @@ function buildText(g) {
   return out;
 }
 
-function buildButtons() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId('rl_edit')
-      .setLabel('تعديل الاينات')
-      .setEmoji('✏️')
-      .setStyle(ButtonStyle.Primary),
-  );
-}
-
 async function refreshMessage(client, g) {
   if (!g.channelId || !g.messageId) return false;
   try {
@@ -61,7 +44,7 @@ async function refreshMessage(client, g) {
     const msg = await ch.messages.fetch(g.messageId);
     await msg.edit({
       content: buildText(g),
-      components: [buildButtons()],
+      components: [], // بدون أزرار
       allowedMentions: { parse: [] }, // التعديل ما يسوي بنك لأحد
     });
     return true;
@@ -70,16 +53,73 @@ async function refreshMessage(client, g) {
 
 // تحويل المدخل: منشن <@id> أو آيدي أو اسم عادي
 function parseValue(raw) {
-  const v = raw.trim();
-  if (!v || v === '-' ) return null;
+  const v = (raw || '').trim();
+  if (!v || v === '-') return null;
   const m = v.match(/^<@!?(\d+)>$/);
   if (m) return `<@${m[1]}>`;
   if (/^\d{15,20}$/.test(v)) return `<@${v}>`;
   return v;
 }
 
-function isAdmin(i) {
-  return i.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+// ---------- أوامر !q ----------
+// !q1 @user  → يحط العضو بلاين 1
+// !q @user   → يشيل العضو من القائمة
+async function handleMessage(message) {
+  if (!message.guild || message.author.bot) return false;
+
+  const m = message.content.trim().match(/^!q(\d{1,2})?(?:\s+([\s\S]+))?$/i);
+  if (!m) return false;
+
+  const reply = (content) =>
+    message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+
+  if (!message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) {
+    await reply('❌ للإداريين فقط.');
+    return true;
+  }
+
+  const db = load();
+  const g = getGuild(db, message.guildId);
+  if (!g.messageId) {
+    await reply('❌ ما كو رسالة لاينات مرسلة. استخدم /raid-lines send أول.');
+    return true;
+  }
+
+  const num = m[1] ? parseInt(m[1], 10) : null;
+  const target = message.mentions.users.first();
+  const val = target ? `<@${target.id}>` : parseValue(m[2] || '');
+
+  if (!val) {
+    await reply('❌ منشن العضو أو اكتب اسمه.\nمثال: `!q1 @user` أو `!q @user`');
+    return true;
+  }
+
+  if (num !== null) {
+    // إضافة: !q1 @user
+    if (num < 1 || num > TOTAL) {
+      await reply(`❌ رقم اللاين لازم من 1 إلى ${TOTAL}.`);
+      return true;
+    }
+    g.lines[num] = val;
+  } else {
+    // حذف: !q @user (يشيله من كل الاينات)
+    let removed = 0;
+    for (const [k, v] of Object.entries(g.lines)) {
+      if (String(v).toLowerCase() === val.toLowerCase()) {
+        delete g.lines[k];
+        removed++;
+      }
+    }
+    if (!removed) {
+      await reply('❌ هذا العضو مو موجود بالقائمة.');
+      return true;
+    }
+  }
+
+  save(db);
+  await refreshMessage(message.client, g);
+  await message.react('✅').catch(() => {});
+  return true;
 }
 
 // ---------- الأمر ----------
@@ -100,6 +140,8 @@ module.exports = {
       .addIntegerOption(o => o.setName('line').setDescription('رقم اللاين').setMinValue(1).setMaxValue(TOTAL).setRequired(true)))
     .addSubcommand(s => s.setName('reset').setDescription('تفريغ كل الاينات')),
 
+  handleMessage,
+
   async execute(interaction) {
     const db = load();
     const g = getGuild(db, interaction.guildId);
@@ -109,7 +151,7 @@ module.exports = {
       g.clan = interaction.options.getString('clan');
       const msg = await interaction.channel.send({
         content: buildText(g),
-        components: [buildButtons()],
+        components: [],
         allowedMentions: { parse: ['everyone'] }, // هنا يسوي بنك مرة وحدة عند الإرسال
       });
       g.channelId = msg.channelId;
@@ -153,72 +195,11 @@ module.exports = {
     }
   },
 
-  // ---------- الأزرار والمودال ----------
+  // للرسائل القديمة اللي ممكن لسا بيها الزر
   async handleComponent(interaction) {
-    // زر التعديل
-    if (interaction.isButton() && interaction.customId === 'rl_edit') {
-      if (!isAdmin(interaction)) {
-        return interaction.reply({ content: '❌ هذا الزر للإداريين فقط.', ephemeral: true });
-      }
-      const db = load();
-      const g = getGuild(db, interaction.guildId);
-
-      // ايمد بالاينات الحالية + المودال يفتح للتعديل
-      const modal = new ModalBuilder().setCustomId('rl_modal').setTitle('تعديل الاينات');
-      const current = Object.entries(g.lines)
-        .sort((a, b) => a[0] - b[0])
-        .map(([k, v]) => `${k} ${v}`)
-        .join('\n')
-        .slice(0, 4000);
-      modal.addComponents(
-        new ActionRowBuilder().addComponents(
-          new TextInputBuilder()
-            .setCustomId('lines')
-            .setLabel('رقم اللاين + اسم أو منشن (سطر لكل لاين)')
-            .setPlaceholder('1 @user\n4 mmee077\n2 -   (- يعني تفريغ)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setValue(current)
-            .setRequired(false),
-        ),
-      );
-      return interaction.showModal(modal);
-    }
-
-    // استلام المودال
-    if (interaction.isModalSubmit() && interaction.customId === 'rl_modal') {
-      if (!isAdmin(interaction)) {
-        return interaction.reply({ content: '❌ للإداريين فقط.', ephemeral: true });
-      }
-      const db = load();
-      const g = getGuild(db, interaction.guildId);
-      const text = interaction.fields.getTextInputValue('lines');
-
-      const newLines = {};
-      const errors = [];
-      for (const row of text.split('\n')) {
-        if (!row.trim()) continue;
-        const m = row.trim().match(/^(\d{1,2})\s+(.+)$/) || row.trim().match(/^(\d{1,2})$/);
-        if (!m) { errors.push(row); continue; }
-        const n = parseInt(m[1], 10);
-        if (n < 1 || n > TOTAL) { errors.push(row); continue; }
-        const v = parseValue(m[2] || '');
-        if (v) newLines[n] = v;
-      }
-      g.lines = newLines;
-      save(db);
-      await refreshMessage(interaction.client, g);
-
-      const embed = new EmbedBuilder()
-        .setColor(0xff5500)
-        .setTitle(`🔥 RAID LINES [${g.clan}]`)
-        .setDescription(
-          Object.keys(newLines).length
-            ? Object.entries(newLines).sort((a, b) => a[0] - b[0])
-                .map(([k, v]) => `▸ **Q${String(k).padStart(2, '0')}** ── ${v}`).join('\n')
-            : 'ماكو لاينات.',
-        )
-        .setFooter({ text: errors.length ? `سطور ما انفهمت: ${errors.length}` : 'تم التحديث ✅' });
-      return interaction.reply({ embeds: [embed], ephemeral: true });
-    }
+    return interaction.reply({
+      content: 'ℹ️ الزر انلغى. استخدم `!q1 @user` للإضافة و `!q @user` للحذف.',
+      ephemeral: true,
+    });
   },
 };
