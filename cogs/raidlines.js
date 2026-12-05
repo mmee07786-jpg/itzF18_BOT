@@ -11,9 +11,10 @@ const fs = require('fs');
 const path = require('path');
 
 const DATA_FILE = path.join(__dirname, '..', 'data', 'raidlines.json');
-const TOTAL = 40;      // عدد الاينات
+const TOTAL = 70;      // عدد الاينات
 const PER_BLOCK = 10;  // كل كم لاين يجي فاصل
 const DEFAULT_PING = '@everyone @here';
+const TEMP_MS = 5000;   // بعد كم ملي ثانية تنحذف رسائل الأخطاء + أمر !q
 
 // ---------- تخزين (كل سيرفر له بياناته المستقلة حسب guildId) ----------
 function load() {
@@ -131,8 +132,14 @@ async function handleMessage(message) {
   const m = message.content.trim().match(/^!q(\d{1,2})?(?:\s+([\s\S]+))?$/i);
   if (!m) return false;
 
-  const reply = (content) =>
-    message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+  // رد مؤقت: ينحذف هو وأمر !q بعد ثواني
+  const reply = async (content) => {
+    const sent = await message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(() => null);
+    setTimeout(() => {
+      sent?.delete().catch(() => {});
+      message.delete().catch(() => {});
+    }, TEMP_MS);
+  };
 
   if (!message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) {
     await reply('❌ للإداريين فقط.');
@@ -150,7 +157,8 @@ async function handleMessage(message) {
   const target = message.mentions.users.first();
   const val = target ? `<@${target.id}>` : parseValue(m[2] || '');
 
-  if (!val) {
+  // رفض "@" لحاله أو منشن مو صحيح (ما انحل لعضو)
+  if (!val || (!target && val.startsWith('@'))) {
     await reply('❌ منشن العضو أو اكتب اسمه.\nمثال: `!q1 @user` أو `!q @user`');
     return true;
   }
@@ -179,7 +187,7 @@ async function handleMessage(message) {
 
   save(db);
   await refreshMessage(message.client, g);
-  await message.react('✅').catch(() => {});
+  await message.delete().catch(() => {}); // حذف أمر !q تلقائي (يحتاج صلاحية Manage Messages)
   return true;
 }
 
