@@ -11,10 +11,12 @@ const fs = require('fs');
 const path = require('path');
 
 const DATA_FILE = path.join(__dirname, '..', 'data', 'raidlines.json');
-const TOTAL = 70;      // عدد الاينات
-const PER_BLOCK = 10;  // كل كم لاين يجي فاصل
+const TOTAL = 70;                   // عدد الاينات
+const PER_BLOCK = 10;               // كل كم لاين يجي فاصل
 const DEFAULT_PING = '@everyone @here';
-const TEMP_MS = 5000;   // بعد كم ملي ثانية تنحذف رسائل الأخطاء + أمر !q
+const TEMP_MS = 3000;               // رسائل الخطأ + أمر !q تنحذف بعد 3 ثواني
+const MEMBER_COOLDOWN_MS = 10000;   // انتظار 10 ثواني بين لاين ولاين للعضو
+const cooldowns = new Map();        // guildId:userId -> وقت ما يكدر يحجز قبله
 
 // ---------- تخزين (كل سيرفر له بياناته المستقلة حسب guildId) ----------
 function load() {
@@ -52,14 +54,14 @@ function buildEmbed(g) {
       {
         name: '📖 How to use',
         value:
-          `\`!q1 @user\` → put a member in line 1 (any line 1–${TOTAL})\n` +
-          `\`!q @user\` → remove that member from the list\n` +
-          `\`!q4 name\` → use a plain-text name instead of a mention\n` +
-          `A new \`!q<number>\` on a taken line replaces its owner.`,
+          `\`!q67\` → reserve your own line (members, 10s cooldown)\n` +
+          `\`!q1 @user\` → put a member in a line (admins)\n` +
+          `\`!q @user\` → remove a member from the list (admins)\n` +
+          `\`!q4 name\` → use a plain-text name (admins)`,
       },
       {
         name: '🔐 Who can use it',
-        value: 'Only admins with the **Manage Server** permission.',
+        value: 'Members can only reserve their own line. Everything else needs **Manage Server**.',
       },
       {
         name: '⚙️ Slash commands (admins)',
@@ -124,15 +126,17 @@ function isAdmin(i) {
 }
 
 // ---------- أوامر !q ----------
-// !q1 @user  → يحط العضو بلاين 1
-// !q @user   → يشيل العضو من القائمة
+// العضو:  !q67        → يحجز لاينه بنفسه (كل 10 ثواني، وما يكدر يشيل)
+// الإدارة: !q1 @user   → يحط العضو بلاين 1
+//          !q1         → يحط نفسه
+//          !q @user    → يشيل العضو من القائمة
 async function handleMessage(message) {
   if (!message.guild || message.author.bot) return false;
 
   const m = message.content.trim().match(/^!q(\d{1,2})?(?:\s+([\s\S]+))?$/i);
   if (!m) return false;
 
-  // رد مؤقت: ينحذف هو وأمر !q بعد ثواني
+  // رد مؤقت: ينحذف هو وأمر !q بعد 3 ثواني
   const reply = async (content) => {
     const sent = await message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(() => null);
     setTimeout(() => {
@@ -141,8 +145,14 @@ async function handleMessage(message) {
     }, TEMP_MS);
   };
 
-  if (!message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) {
-    await reply('❌ للإداريين فقط.');
+  const isStaff = message.member?.permissions.has(PermissionFlagsBits.ManageGuild);
+  const num = m[1] ? parseInt(m[1], 10) : null;
+  const target = message.mentions.users.first();
+  const extra = (m[2] || '').trim();
+
+  // العضو العادي: بس يحجز لاينه (!q67) بدون منشن/اسم. أي شي ثاني للإدارة فقط
+  if (!isStaff && (num === null || extra || target)) {
+    await reply('❌ هذا الأمر للإدارة فقط.\nتكدر تحجز لاينك بس: `!q67`');
     return true;
   }
 
@@ -153,9 +163,42 @@ async function handleMessage(message) {
     return true;
   }
 
-  const num = m[1] ? parseInt(m[1], 10) : null;
-  const target = message.mentions.users.first();
-  const val = target ? `<@${target.id}>` : parseValue(m[2] || '');
+  if (num !== null && (num < 1 || num > TOTAL)) {
+    await reply(`❌ رقم اللاين لازم من 1 إلى ${TOTAL}.`);
+    return true;
+  }
+
+  // ===== مسار العضو العادي =====
+  if (!isStaff) {
+    const me = `<@${message.author.id}>`;
+
+    if (g.lines[num]) {
+      await reply(g.lines[num] === me
+        ? '❌ انت حاجز هذا اللاين من قبل.'
+        : '❌ هذا اللاين محجوز، وبس الإدارة تكدر تشيله.');
+      return true;
+    }
+
+    const key = `${message.guildId}:${message.author.id}`;
+    const wait = (cooldowns.get(key) || 0) - Date.now();
+    if (wait > 0) {
+      await reply(`⏳ انتظر ${Math.ceil(wait / 1000)} ثواني قبل ما تحجز لاين ثاني.`);
+      return true;
+    }
+
+    g.lines[num] = me;
+    cooldowns.set(key, Date.now() + MEMBER_COOLDOWN_MS);
+    save(db);
+    await refreshMessage(message.client, g);
+    await message.delete().catch(() => {}); // يحتاج صلاحية Manage Messages
+    return true;
+  }
+
+  // ===== مسار الإدارة =====
+  const selfVal = `<@${message.author.id}>`;
+  const val = target
+    ? `<@${target.id}>`
+    : (extra ? parseValue(extra) : (num !== null ? selfVal : null));
 
   // رفض "@" لحاله أو منشن مو صحيح (ما انحل لعضو)
   if (!val || (!target && val.startsWith('@'))) {
@@ -165,10 +208,6 @@ async function handleMessage(message) {
 
   if (num !== null) {
     // إضافة: !q1 @user
-    if (num < 1 || num > TOTAL) {
-      await reply(`❌ رقم اللاين لازم من 1 إلى ${TOTAL}.`);
-      return true;
-    }
     g.lines[num] = val;
   } else {
     // حذف: !q @user (يشيله من كل الاينات)
@@ -187,7 +226,7 @@ async function handleMessage(message) {
 
   save(db);
   await refreshMessage(message.client, g);
-  await message.delete().catch(() => {}); // حذف أمر !q تلقائي (يحتاج صلاحية Manage Messages)
+  await message.delete().catch(() => {});
   return true;
 }
 
