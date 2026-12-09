@@ -10,13 +10,23 @@ const GIF_BANNER_URL = "https://cdn.discordapp.com/attachments/14792141565604660
 const OWNER_ID = "1107355943408259112";
 const BYPASS_IDS = new Set([OWNER_ID, "1182323811341840447"]);
 
+// ✅ اليوزرات المسموح لها تتحكم بأمر /raid-add وأمر /raid-record
+const CONTROL_IDS = new Set([
+    "1182323811341840447",
+    "1032299920947941497",
+    "1222937210366464000",
+    "1107355943408259112"
+]);
+
 // ✅ اليوزرات المسموح لها تستخدم /raid-record (تعديل Wins / Losses / Peace / Total)
-// الأونر + البايباس مسموحين تلقائياً، ضيف الـ IDs الباقية هنا:
+// الأونر + البايباس + CONTROL_IDS مسموحين تلقائياً، ضيف الـ IDs الباقية هنا:
 const RECORD_EXTRA_IDS = [
     // "ضع_الايدي_هنا",
-    // "ضع_الايدي_الثاني_هنا",
 ];
-const RECORD_IDS = new Set([...BYPASS_IDS, ...RECORD_EXTRA_IDS]);
+const RECORD_IDS = new Set([...BYPASS_IDS, ...CONTROL_IDS, ...RECORD_EXTRA_IDS]);
+
+// ✅ اليوزرات المسموح لها تستخدم /raid-add (إضافة / خصم رايدات)
+const RAID_ADD_IDS = new Set([...BYPASS_IDS, ...CONTROL_IDS]);
 
 const adminCooldows = new Map();
 const pendingRaids = new Map(); // بيانات النافذة الأولى بانتظار النافذة الثانية
@@ -399,12 +409,13 @@ module.exports = {
         .setName('raid-list')
         .setDescription('عرض أكثر 50 عضواً مشاركاً في الرايدات كـ Embed'),
 
+    // ✅ بدون setDefaultMemberPermissions عشان اليوزرات المحددة (CONTROL_IDS) تقدر تشوفه وتستخدمه
+    // الفحص يتم داخل handleRaidAdd
     raidAddCommand: new SlashCommandBuilder()
         .setName('raid-add')
         .setDescription('إضافة أو خصم عدد الرايدات لعضو معين')
         .addUserOption(o => o.setName('member').setDescription('العضو').setRequired(true))
-        .addIntegerOption(o => o.setName('amount').setDescription('الكمية').setRequired(true))
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+        .addIntegerOption(o => o.setName('amount').setDescription('الكمية').setRequired(true)),
 
     raidSetCommand: new SlashCommandBuilder()
         .setName('raid-set')
@@ -923,7 +934,8 @@ module.exports = {
     },
 
     async handleRaidAdd(interaction) {
-        if (!BYPASS_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+        // ✅ مسموح: البايباس + CONTROL_IDS + الأدمن
+        if (!RAID_ADD_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
         }
