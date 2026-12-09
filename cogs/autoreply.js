@@ -13,7 +13,7 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 const DATA_FILE = path.join(DATA_DIR, 'autoreply_data.json');
 const BACKUP_FILE = DATA_FILE + '.bak';
 const TAG = '[autoreply]';
-const SAVE_WARN = "\n⚠️ | تنبيه: ما قدرت أحفظ بالملف (الاستضافة ما تسمح بالكتابة)، والتعديل راح يضيع عند الريستارت.";
+const SAVE_WARN = "\n⚠️ | تنبيه: ما قدرت أحفظ التعديل بشكل دائم، وراح يضيع عند الريستارت (شوف الكونسل).";
 // 👁️ false = الأوامر تظهر بقائمة السلاش لكل الأعضاء (والتنفيذ يبقى للأدمن فقط بفحص canManage)
 //    true  = تظهر للأدمن فقط (وتختفي عند أي شخص ما عنده Administrator أو إذا الإدارة غيّرت صلاحياتها من Integrations)
 const ADMIN_ONLY_VISIBILITY = false;
@@ -23,8 +23,11 @@ const EMBED_COLOR = 0x8B0000;
 // ⚙️ الصلاحيات: فقط اللي عنده صلاحية Administrator بالسيرفر (ما في يوزرات ثابتة)
 
 // ───── تخزين سريع بالذاكرة (الرد فوري بدون قراءة ملف كل رسالة) ─────
+const MONGO_URI = process.env.MONGODB_URI || process.env.MONGO_URI || '';
+const STORE_KEY = TAG.replace(/[\[\]]/g, '');
 let cache = null;
-let lastSaveOk = true;
+let mongoCol = null;
+let writeChain = Promise.resolve();
 
 function readValid(file) {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -32,50 +35,98 @@ function readValid(file) {
     return d;
 }
 
-// 📥 تحميل البيانات: الملف الأساسي ← النسخة الاحتياطية ← بداية جديدة
-//    (الملف التالف ما ينمسح أبداً، ينحفظ منه نسخة .corrupt عشان تقدر ترجعه)
-function load() {
-    if (cache) return cache;
-    for (const file of [DATA_FILE, BACKUP_FILE]) {
-        if (!fs.existsSync(file)) continue;
-        try {
-            cache = readValid(file);
-            if (file === BACKUP_FILE) {
-                console.warn(`${TAG} الملف الأساسي تالف أو مفقود — تم الاسترجاع من النسخة الاحتياطية.`);
-                save();
-            }
-            console.log(`${TAG} تم تحميل بيانات ${Object.keys(cache).length} سيرفر من ${DATA_FILE}`);
-            return cache;
-        } catch (e) {
-            console.error(`${TAG} فشل قراءة ${file}: ${e.message}`);
-            try { fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`); } catch (_) {}
-        }
-    }
-    cache = {};
-    console.log(`${TAG} ما لقيت بيانات قديمة، بداية جديدة (${DATA_FILE})`);
-    return cache;
-}
-
-// 💾 حفظ آمن: نكتب بملف مؤقت ثم نبدّل (إذا انقطع البوت بنص الكتابة ما يتلف الملف) + نسخة احتياطية
-function save() {
+// 💾 كتابة آمنة بالملف المحلي: ملف مؤقت ثم تبديل + نسخة احتياطية (انقطاع الكتابة ما يتلف شي)
+function writeFileSafe(json) {
     try {
         fs.mkdirSync(DATA_DIR, { recursive: true });
         const tmp = DATA_FILE + '.tmp';
         const fd = fs.openSync(tmp, 'w');
         try {
-            fs.writeSync(fd, JSON.stringify(load(), null, 4));
+            fs.writeSync(fd, json);
             fs.fsyncSync(fd);
         } finally {
             fs.closeSync(fd);
         }
         fs.renameSync(tmp, DATA_FILE);
         try { fs.copyFileSync(DATA_FILE, BACKUP_FILE); } catch (_) {}
-        lastSaveOk = true;
+        return true;
     } catch (e) {
-        lastSaveOk = false;
-        console.error(`${TAG} فشل حفظ البيانات: ${e.message}`);
+        console.error(`${TAG} فشل الحفظ بالملف المحلي: ${e.message}`);
+        return false;
     }
-    return lastSaveOk;
+}
+
+// 📥 قراءة الملف المحلي: الأساسي ← الاحتياطي (الملف التالف ما ينمسح، ينحفظ منه نسخة .corrupt)
+function loadFromFile() {
+    for (const file of [DATA_FILE, BACKUP_FILE]) {
+        if (!fs.existsSync(file)) continue;
+        try {
+            const d = readValid(file);
+            if (file === BACKUP_FILE) {
+                console.warn(`${TAG} الملف الأساسي تالف أو مفقود، تم الاسترجاع من النسخة الاحتياطية.`);
+                writeFileSafe(JSON.stringify(d, null, 4));
+            }
+            return d;
+        } catch (e) {
+            console.error(`${TAG} فشل قراءة ${file}: ${e.message}`);
+            try { fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`); } catch (_) {}
+        }
+    }
+    return null;
+}
+
+// ☁️ اتصال MongoDB مشترك بين الملفات الثلاثة (اتصال واحد فقط)
+async function getMongoCollection() {
+    if (!global.__botMongo) {
+        const { MongoClient } = require('mongodb');
+        global.__botMongo = new MongoClient(MONGO_URI, { serverSelectionTimeoutMS: 10000 }).connect();
+    }
+    const client = await global.__botMongo;
+    return client.db(process.env.MONGODB_DB || 'discord_bot').collection('bot_data');
+}
+
+// 🚀 التحميل عند التشغيل: MongoDB (دائم) ← إذا فاضية ننقل الملف القديم ← إذا ما في MongoDB نستخدم الملف
+const ready = (async () => {
+    if (MONGO_URI) {
+        try {
+            mongoCol = await getMongoCollection();
+            const doc = await mongoCol.findOne({ _id: STORE_KEY });
+            if (doc && typeof doc.json === 'string') {
+                cache = JSON.parse(doc.json);
+                console.log(`${TAG} ✅ تم تحميل بيانات ${Object.keys(cache).length} سيرفر من MongoDB`);
+                return;
+            }
+            const old = loadFromFile();
+            cache = old || {};
+            await mongoCol.replaceOne({ _id: STORE_KEY }, { _id: STORE_KEY, json: JSON.stringify(cache), updatedAt: new Date() }, { upsert: true });
+            console.log(`${TAG} ✅ MongoDB جاهزة (${old ? 'تم نقل البيانات القديمة إليها' : 'بداية جديدة'})`);
+            return;
+        } catch (e) {
+            mongoCol = null;
+            console.error(`${TAG} ❌ فشل الاتصال بـ MongoDB: ${e.message}\n${TAG} راح أستخدم الملف المحلي (التعديلات ممكن تضيع عند الريستارت!)`);
+        }
+    } else {
+        console.warn(`${TAG} ⚠️ ما في MONGODB_URI — الحفظ بملف محلي فقط (يضيع إذا الاستضافة تمسح الملفات عند الريستارت).`);
+    }
+    cache = loadFromFile() || {};
+    console.log(`${TAG} تم تحميل بيانات ${Object.keys(cache).length} سيرفر من ${DATA_FILE}`);
+})();
+
+function load() {
+    if (!cache) cache = {};
+    return cache;
+}
+
+// 💾 حفظ: دايماً بالملف المحلي + MongoDB إذا مفعّلة. يرجع true إذا انحفظ بمكان دائم
+function save() {
+    const json = JSON.stringify(load(), null, 4);
+    const fileOk = writeFileSafe(json);
+    if (!mongoCol) return Promise.resolve(fileOk);
+    const job = writeChain
+        .then(() => mongoCol.replaceOne({ _id: STORE_KEY }, { _id: STORE_KEY, json, updatedAt: new Date() }, { upsert: true }))
+        .then(() => true, e => { console.error(`${TAG} فشل الحفظ بـ MongoDB: ${e.message}`); return false; });
+    writeChain = job;
+    return job;
 }
 
 function hasOwn(o, k) {
@@ -126,6 +177,7 @@ module.exports = {
 
     // ✅ يرجع true إذا تم الرد (عشان index.js يوقف المعالجة)
     async handleMessage(message) {
+        await ready;
         if (!message.guild || !message.content) return false;
         const g = load()[message.guild.id];
         if (!g) return false;
@@ -158,6 +210,7 @@ module.exports = {
     },
 
     async handleAdd(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
@@ -182,7 +235,7 @@ module.exports = {
         if (!data[interaction.guildId]) data[interaction.guildId] = {};
         const existed = hasOwn(data[interaction.guildId], key);
         data[interaction.guildId][key] = { type, reply, match };
-        const saved = save();
+        const saved = await save();
 
         await interaction.reply({
             content: `✅ | ${existed ? 'تم تحديث' : 'تم إضافة'} الرد التلقائي:\n` +
@@ -195,6 +248,7 @@ module.exports = {
     },
 
     async handleRemove(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
@@ -205,7 +259,7 @@ module.exports = {
 
         if (g && hasOwn(g, key)) {
             delete g[key];
-            const saved = save();
+            const saved = await save();
             await interaction.reply({ content: `✅ | تم حذف الرد التلقائي للكلمة \`${key}\`` + (saved ? '' : SAVE_WARN), ephemeral: true });
             return;
         }
@@ -213,6 +267,7 @@ module.exports = {
     },
 
     async handleList(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
