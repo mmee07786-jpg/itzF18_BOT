@@ -13,7 +13,17 @@ const path = require('path');
 //                 <الكلمة> 20 @user           (يمسح رسائل العضو فقط)
 // ═══════════════════════════════════════════════
 
-const DATA_FILE = path.join(__dirname, '../shortcuts_data.json');
+// 📁 مكان الحفظ: افتراضياً نفس المكان القديم. إذا استضافتك تمسح الملفات عند الريستارت،
+//    حط متغير DATA_DIR يشير لمجلد دائم (Volume / Persistent Storage)
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..');
+const DATA_FILE = path.join(DATA_DIR, 'shortcuts_data.json');
+const BACKUP_FILE = DATA_FILE + '.bak';
+const TAG = '[shortcuts]';
+const SAVE_WARN = "\n⚠️ | تنبيه: ما قدرت أحفظ التعديل بشكل دائم، وراح يضيع عند الريستارت (شوف الكونسل).";
+// 👁️ false = الأوامر تظهر بقائمة السلاش لكل الأعضاء (والتنفيذ يبقى للأدمن فقط بفحص canManage)
+//    true  = تظهر للأدمن فقط (وتختفي عند أي شخص ما عنده Administrator أو إذا الإدارة غيّرت صلاحياتها من Integrations)
+const ADMIN_ONLY_VISIBILITY = false;
+const DEFAULT_PERMS = ADMIN_ONLY_VISIBILITY ? PermissionFlagsBits.Administrator : null;
 const EMBED_COLOR = 0x8B0000;
 const TIMEOUT_MS = 10 * 60 * 1000; // 10 دقائق
 
@@ -33,18 +43,110 @@ function usageFor(word, actionKey) {
 }
 
 // ───── تخزين سريع بالذاكرة ─────
+const MONGO_URI = process.env.MONGODB_URI || process.env.MONGO_URI || '';
+const STORE_KEY = TAG.replace(/[\[\]]/g, '');
 let cache = null;
-function load() {
-    if (cache) return cache;
+let mongoCol = null;
+let writeChain = Promise.resolve();
+
+function readValid(file) {
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('صيغة الملف غير صحيحة');
+    return d;
+}
+
+// 💾 كتابة آمنة بالملف المحلي: ملف مؤقت ثم تبديل + نسخة احتياطية (انقطاع الكتابة ما يتلف شي)
+function writeFileSafe(json) {
     try {
-        cache = fs.existsSync(DATA_FILE) ? JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) : {};
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        const tmp = DATA_FILE + '.tmp';
+        const fd = fs.openSync(tmp, 'w');
+        try {
+            fs.writeSync(fd, json);
+            fs.fsyncSync(fd);
+        } finally {
+            fs.closeSync(fd);
+        }
+        fs.renameSync(tmp, DATA_FILE);
+        try { fs.copyFileSync(DATA_FILE, BACKUP_FILE); } catch (_) {}
+        return true;
     } catch (e) {
-        cache = {};
+        console.error(`${TAG} فشل الحفظ بالملف المحلي: ${e.message}`);
+        return false;
     }
+}
+
+// 📥 قراءة الملف المحلي: الأساسي ← الاحتياطي (الملف التالف ما ينمسح، ينحفظ منه نسخة .corrupt)
+function loadFromFile() {
+    for (const file of [DATA_FILE, BACKUP_FILE]) {
+        if (!fs.existsSync(file)) continue;
+        try {
+            const d = readValid(file);
+            if (file === BACKUP_FILE) {
+                console.warn(`${TAG} الملف الأساسي تالف أو مفقود، تم الاسترجاع من النسخة الاحتياطية.`);
+                writeFileSafe(JSON.stringify(d, null, 4));
+            }
+            return d;
+        } catch (e) {
+            console.error(`${TAG} فشل قراءة ${file}: ${e.message}`);
+            try { fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`); } catch (_) {}
+        }
+    }
+    return null;
+}
+
+// ☁️ اتصال MongoDB مشترك بين الملفات الثلاثة (اتصال واحد فقط)
+async function getMongoCollection() {
+    if (!global.__botMongo) {
+        const { MongoClient } = require('mongodb');
+        global.__botMongo = new MongoClient(MONGO_URI, { serverSelectionTimeoutMS: 10000 }).connect();
+    }
+    const client = await global.__botMongo;
+    return client.db(process.env.MONGODB_DB || 'discord_bot').collection('bot_data');
+}
+
+// 🚀 التحميل عند التشغيل: MongoDB (دائم) ← إذا فاضية ننقل الملف القديم ← إذا ما في MongoDB نستخدم الملف
+const ready = (async () => {
+    if (MONGO_URI) {
+        try {
+            mongoCol = await getMongoCollection();
+            const doc = await mongoCol.findOne({ _id: STORE_KEY });
+            if (doc && typeof doc.json === 'string') {
+                cache = JSON.parse(doc.json);
+                console.log(`${TAG} ✅ تم تحميل بيانات ${Object.keys(cache).length} سيرفر من MongoDB`);
+                return;
+            }
+            const old = loadFromFile();
+            cache = old || {};
+            await mongoCol.replaceOne({ _id: STORE_KEY }, { _id: STORE_KEY, json: JSON.stringify(cache), updatedAt: new Date() }, { upsert: true });
+            console.log(`${TAG} ✅ MongoDB جاهزة (${old ? 'تم نقل البيانات القديمة إليها' : 'بداية جديدة'})`);
+            return;
+        } catch (e) {
+            mongoCol = null;
+            console.error(`${TAG} ❌ فشل الاتصال بـ MongoDB: ${e.message}\n${TAG} راح أستخدم الملف المحلي (التعديلات ممكن تضيع عند الريستارت!)`);
+        }
+    } else {
+        console.warn(`${TAG} ⚠️ ما في MONGODB_URI — الحفظ بملف محلي فقط (يضيع إذا الاستضافة تمسح الملفات عند الريستارت).`);
+    }
+    cache = loadFromFile() || {};
+    console.log(`${TAG} تم تحميل بيانات ${Object.keys(cache).length} سيرفر من ${DATA_FILE}`);
+})();
+
+function load() {
+    if (!cache) cache = {};
     return cache;
 }
+
+// 💾 حفظ: دايماً بالملف المحلي + MongoDB إذا مفعّلة. يرجع true إذا انحفظ بمكان دائم
 function save() {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(load(), null, 4), 'utf8');
+    const json = JSON.stringify(load(), null, 4);
+    const fileOk = writeFileSafe(json);
+    if (!mongoCol) return Promise.resolve(fileOk);
+    const job = writeChain
+        .then(() => mongoCol.replaceOne({ _id: STORE_KEY }, { _id: STORE_KEY, json, updatedAt: new Date() }, { upsert: true }))
+        .then(() => true, e => { console.error(`${TAG} فشل الحفظ بـ MongoDB: ${e.message}`); return false; });
+    writeChain = job;
+    return job;
 }
 
 function hasOwn(o, k) {
@@ -93,26 +195,27 @@ async function runClear(message, ids, reasonText) {
 module.exports = {
     shortcutAddCommand: new SlashCommandBuilder()
         .setName('shortcut-add')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('إنشاء اختصار (كلمة) لأمر طرد / باند / تايم اوت / مسح')
         .addStringOption(o => o.setName('word').setDescription('الكلمة المختصرة (كلمة وحدة بدون مسافات)').setRequired(true).setMaxLength(30)),
 
     shortcutRemoveCommand: new SlashCommandBuilder()
         .setName('shortcut-remove')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('حذف اختصار')
         .addStringOption(o => o.setName('word').setDescription('الكلمة المراد حذفها').setRequired(true).setMaxLength(30)),
 
     shortcutListCommand: new SlashCommandBuilder()
         .setName('shortcut-list')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('عرض كل الاختصارات المسجلة'),
 
     // ✅ يرجع true إذا الرسالة كانت اختصار (عشان index.js يوقف المعالجة)
     async handleMessage(message) {
+        await ready;
         if (!message.guild || !message.content) return false;
         const g = load()[message.guild.id];
         if (!g) return false;
@@ -205,6 +308,7 @@ module.exports = {
 
     // ✅ /shortcut-add : يسأل شنو الأمر عن طريق قائمة اختيار
     async handleAdd(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
@@ -236,6 +340,7 @@ module.exports = {
 
     // ✅ اختيار الأمر من القائمة
     async handleSelect(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.update({ content: "❌ | ليس لديك صلاحية!", components: [] });
             return;
@@ -258,16 +363,17 @@ module.exports = {
         if (!data[interaction.guildId]) data[interaction.guildId] = {};
         const existed = hasOwn(data[interaction.guildId], pending.word);
         data[interaction.guildId][pending.word] = actionKey;
-        save();
+        const saved = await save();
         pendingShortcuts.delete(interaction.user.id);
 
         await interaction.update({
-            content: `✅ | ${existed ? 'تم تحديث' : 'تم ربط'} الكلمة \`${pending.word}\` بأمر **${action.label}**\nالاستخدام: ${usageFor(pending.word, actionKey)}`,
+            content: `✅ | ${existed ? 'تم تحديث' : 'تم ربط'} الكلمة \`${pending.word}\` بأمر **${action.label}**\nالاستخدام: ${usageFor(pending.word, actionKey)}` + (saved ? '' : SAVE_WARN),
             components: []
         });
     },
 
     async handleRemove(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
@@ -277,14 +383,15 @@ module.exports = {
 
         if (g && hasOwn(g, word)) {
             delete g[word];
-            save();
-            await interaction.reply({ content: `✅ | تم حذف الاختصار \`${word}\``, ephemeral: true });
+            const saved = await save();
+            await interaction.reply({ content: `✅ | تم حذف الاختصار \`${word}\`` + (saved ? '' : SAVE_WARN), ephemeral: true });
             return;
         }
         await interaction.reply({ content: `❌ | ما في اختصار مسجل بالكلمة \`${word}\``, ephemeral: true });
     },
 
     async handleList(interaction) {
+        await ready;
         if (!canManage(interaction)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
