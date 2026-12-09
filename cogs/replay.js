@@ -6,24 +6,75 @@ const path = require('path');
 //  🎬 ري بلاي (REPLAY) - تسجيل الأوامر المستخدمة من كل البوتات بالسيرفر
 // ═══════════════════════════════════════════════
 
-const DATA_FILE = path.join(__dirname, '../replay_data.json');
+// 📁 مكان الحفظ: افتراضياً نفس المكان القديم. إذا استضافتك تمسح الملفات عند الريستارت،
+//    حط متغير DATA_DIR يشير لمجلد دائم (Volume / Persistent Storage)
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..');
+const DATA_FILE = path.join(DATA_DIR, 'replay_data.json');
+const BACKUP_FILE = DATA_FILE + '.bak';
+const TAG = '[replay]';
+const SAVE_WARN = "\n⚠️ | تنبيه: ما قدرت أحفظ بالملف (الاستضافة ما تسمح بالكتابة)، والتعديل راح يضيع عند الريستارت.";
+// 👁️ false = الأوامر تظهر بقائمة السلاش لكل الأعضاء (والتنفيذ يبقى للأدمن فقط بفحص canManage)
+//    true  = تظهر للأدمن فقط (وتختفي عند أي شخص ما عنده Administrator أو إذا الإدارة غيّرت صلاحياتها من Integrations)
+const ADMIN_ONLY_VISIBILITY = false;
+const DEFAULT_PERMS = ADMIN_ONLY_VISIBILITY ? PermissionFlagsBits.Administrator : null;
 const EMBED_COLOR = 0x8B0000;
 
 // ⚙️ الصلاحيات: فقط اللي عنده صلاحية Administrator بالسيرفر (ما في يوزرات ثابتة)
 
 // ───── تخزين سريع بالذاكرة ─────
 let cache = null;
+let lastSaveOk = true;
+
+function readValid(file) {
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('صيغة الملف غير صحيحة');
+    return d;
+}
+
+// 📥 تحميل البيانات: الملف الأساسي ← النسخة الاحتياطية ← بداية جديدة
+//    (الملف التالف ما ينمسح أبداً، ينحفظ منه نسخة .corrupt عشان تقدر ترجعه)
 function load() {
     if (cache) return cache;
-    try {
-        cache = fs.existsSync(DATA_FILE) ? JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) : {};
-    } catch (e) {
-        cache = {};
+    for (const file of [DATA_FILE, BACKUP_FILE]) {
+        if (!fs.existsSync(file)) continue;
+        try {
+            cache = readValid(file);
+            if (file === BACKUP_FILE) {
+                console.warn(`${TAG} الملف الأساسي تالف أو مفقود — تم الاسترجاع من النسخة الاحتياطية.`);
+                save();
+            }
+            console.log(`${TAG} تم تحميل بيانات ${Object.keys(cache).length} سيرفر من ${DATA_FILE}`);
+            return cache;
+        } catch (e) {
+            console.error(`${TAG} فشل قراءة ${file}: ${e.message}`);
+            try { fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`); } catch (_) {}
+        }
     }
+    cache = {};
+    console.log(`${TAG} ما لقيت بيانات قديمة، بداية جديدة (${DATA_FILE})`);
     return cache;
 }
+
+// 💾 حفظ آمن: نكتب بملف مؤقت ثم نبدّل (إذا انقطع البوت بنص الكتابة ما يتلف الملف) + نسخة احتياطية
 function save() {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(load(), null, 4), 'utf8');
+    try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        const tmp = DATA_FILE + '.tmp';
+        const fd = fs.openSync(tmp, 'w');
+        try {
+            fs.writeSync(fd, JSON.stringify(load(), null, 4));
+            fs.fsyncSync(fd);
+        } finally {
+            fs.closeSync(fd);
+        }
+        fs.renameSync(tmp, DATA_FILE);
+        try { fs.copyFileSync(DATA_FILE, BACKUP_FILE); } catch (_) {}
+        lastSaveOk = true;
+    } catch (e) {
+        lastSaveOk = false;
+        console.error(`${TAG} فشل حفظ البيانات: ${e.message}`);
+    }
+    return lastSaveOk;
 }
 
 function canManage(interaction) {
@@ -104,7 +155,7 @@ async function logOwnCommand(interaction) {
 module.exports = {
     setReplayChannelCommand: new SlashCommandBuilder()
         .setName('set-replay-channel')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('تحديد روم تسجيل الأوامر المستخدمة من كل البوتات (ري بلاي)')
         .addChannelOption(o => o.setName('channel').setDescription('روم التسجيلات').setRequired(true)
@@ -112,7 +163,7 @@ module.exports = {
 
     replayOffCommand: new SlashCommandBuilder()
         .setName('replay-off')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('إيقاف تسجيل الأوامر (ري بلاي)'),
 
@@ -128,9 +179,9 @@ module.exports = {
         const data = load();
         if (!data[interaction.guildId]) data[interaction.guildId] = {};
         data[interaction.guildId].channel_id = channel.id;
-        save();
+        const saved = save();
 
-        await interaction.reply({ content: `✅ | تم تعيين روم ري بلاي إلى ${channel}\nأي أمر سلاش يستخدمه عضو من أي بوت بالسيرفر راح ينسجل هناك.`, ephemeral: true });
+        await interaction.reply({ content: `✅ | تم تعيين روم ري بلاي إلى ${channel}\nأي أمر سلاش يستخدمه عضو من أي بوت بالسيرفر راح ينسجل هناك.` + (saved ? '' : SAVE_WARN), ephemeral: true });
     },
 
     async handleReplayOff(interaction) {
@@ -139,10 +190,11 @@ module.exports = {
             return;
         }
         const data = load();
+        let saved = true;
         if (data[interaction.guildId]) {
             delete data[interaction.guildId].channel_id;
-            save();
+            saved = save();
         }
-        await interaction.reply({ content: "✅ | تم إيقاف تسجيل الأوامر.", ephemeral: true });
+        await interaction.reply({ content: "✅ | تم إيقاف تسجيل الأوامر." + (saved ? '' : SAVE_WARN), ephemeral: true });
     }
 };
