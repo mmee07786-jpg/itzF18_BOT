@@ -102,8 +102,9 @@ client.once('ready', async () => {
     }
 
     // ✅ تسجيل أوامر memberStats تلقائياً (مثل set-raid-role) لو الملف يصدّرها
+    // ✅ + أوامر رتب التوب + أوامر RAID RECORD (set-record-channel / raid-record)
     try {
-        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, idModule, captionModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand }]) {
+        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, idModule, captionModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand, setRecordChannel: raidEndModule.setRecordChannelCommand, raidRecord: raidEndModule.raidRecordCommand }]) {
             for (const val of Object.values(mod)) {
                 if (val && typeof val === 'object' && typeof val.toJSON === 'function' && val.name) {
                     await client.application.commands.create(val.toJSON());
@@ -304,6 +305,12 @@ client.on('interactionCreate', async interaction => {
                 await raidEndModule.handleSetTopRole(interaction);
             } else if (interaction.commandName === 'remove-top-role') {
                 await raidEndModule.handleRemoveTopRole(interaction);
+            } else if (interaction.commandName === 'raid-record') {
+                // ✅ التحكم بأرقام RAID RECORD (Wins / Losses / Peace / Total)
+                await raidEndModule.handleRaidRecord(interaction);
+            } else if (interaction.commandName === 'set-record-channel') {
+                // ✅ تحديد روم رسالة RAID RECORD
+                await raidEndModule.handleSetRecordChannel(interaction);
             }
             // ✅ أمر لاينات الرايد (RAID LINES)
             else if (interaction.commandName === 'raid-lines') {
@@ -409,6 +416,9 @@ client.on('interactionCreate', async interaction => {
         try {
             if (interaction.customId === 'raid_continue_btn') {
                 await raidEndModule.handleRaidContinueButton(interaction);
+            } else if (interaction.customId.startsWith('raid_result_')) {
+                // ✅ أزرار نتيجة الرايد (WIN / PEACE / LOSS)
+                await raidEndModule.handleRaidResultButton(interaction);
             } else if (interaction.customId.startsWith('rl_')) {
                 await raidLinesModule.handleComponent(interaction);
             } else if (interaction.customId.startsWith('rr_')) {
