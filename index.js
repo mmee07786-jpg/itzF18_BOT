@@ -1,3 +1,6 @@
+// ✅ تشغيل الموقع (تسجيل الدخول بديسكورد) - لو صار فيه خطأ ما يوقف البوت
+try { require('./server.js'); } catch (e) { console.error('⚠️ فشل تشغيل الموقع:', e.message); }
+
 const { Client, GatewayIntentBits, Collection, Partials, EmbedBuilder } = require('discord.js');
 const botControl = require('./cogs/botControl.js');
 const spyModule = require('./cogs/spy.js');
