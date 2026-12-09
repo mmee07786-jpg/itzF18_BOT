@@ -24,6 +24,10 @@ const raidLinesModule = require('./cogs/raidlines.js'); // ✅ أمر /raid-line
 const idModule = require('./cogs/id.js'); // ✅ أمر /id و !id
 const captionModule = require('./cogs/caption.js'); // ✅ أمر /caption (كابشن للصور والـ GIF)
 
+const replayModule = require('./cogs/replay.js'); // ✅ ري بلاي: تسجيل أوامر كل البوتات
+const autoReplyModule = require('./cogs/autoreply.js'); // ✅ الردود التلقائية
+const shortcutsModule = require('./cogs/shortcuts.js'); // ✅ اختصارات الطرد / الباند / التايم اوت / المسح
+
 // يدعم الحالتين: module.exports = MemberStats  أو  module.exports = { MemberStats, ... }
 const MemberStatsClass = memberStatsModule.MemberStats || memberStatsModule;
 
@@ -58,6 +62,7 @@ client.once('ready', async () => {
         "activityCheck",
         "admin",
         "automod",
+        "autoreply",
         "backup",
         "boost",
         "botControl",
@@ -74,7 +79,9 @@ client.once('ready', async () => {
         "raid_end",
         "raid_start",
         "raidlines",
+        "replay",
         "roblox",
+        "shortcuts",
         "spy",
         "tickets",
         "translator",
@@ -103,8 +110,9 @@ client.once('ready', async () => {
 
     // ✅ تسجيل أوامر memberStats تلقائياً (مثل set-raid-role) لو الملف يصدّرها
     // ✅ + أوامر رتب التوب + أوامر RAID RECORD (set-record-channel / raid-record)
+    // ✅ + أوامر ري بلاي / الرد التلقائي / الاختصارات
     try {
-        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, idModule, captionModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand, setRecordChannel: raidEndModule.setRecordChannelCommand, raidRecord: raidEndModule.raidRecordCommand }]) {
+        for (const mod of [memberStatsModule, automodModule, raidStartModule, cloneModule, raidLinesModule, idModule, captionModule, replayModule, autoReplyModule, shortcutsModule, { setTop: raidEndModule.setTopRoleCommand, removeTop: raidEndModule.removeTopRoleCommand, setRecordChannel: raidEndModule.setRecordChannelCommand, raidRecord: raidEndModule.raidRecordCommand }]) {
             for (const val of Object.values(mod)) {
                 if (val && typeof val === 'object' && typeof val.toJSON === 'function' && val.name) {
                     await client.application.commands.create(val.toJSON());
@@ -154,6 +162,15 @@ client.once('ready', async () => {
 });
 
 client.on('messageCreate', async message => {
+    // ✅ ري بلاي: تسجيل أوامر السلاش اللي تستخدم من البوتات الثانية (لازم قبل فحص البوتات)
+    if (message.guild && message.author.bot && !botControl.isGuildDisabled(message.guild.id)) {
+        try {
+            await replayModule.handleBotMessage(message);
+        } catch (e) {
+            console.error("خطأ في ري بلاي:", e);
+        }
+    }
+
     if (message.author.bot) return;
 
     // ✅ الأمر المخفي !jj (للأونر فقط) - قبل فحص التعطيل عشان يشتغل حتى بالسيرفر المتوقف
@@ -191,6 +208,20 @@ client.on('messageCreate', async message => {
         }
     } catch (e) {
         console.error("خطأ في أمر !id:", e);
+    }
+
+    // ✅ اختصارات الطرد / الباند / التايم اوت / المسح
+    try {
+        if (message.guild && await shortcutsModule.handleMessage(message)) return;
+    } catch (e) {
+        console.error("خطأ في الاختصارات:", e);
+    }
+
+    // ✅ الردود التلقائية
+    try {
+        if (message.guild && await autoReplyModule.handleMessage(message)) return;
+    } catch (e) {
+        console.error("خطأ في الردود التلقائية:", e);
     }
 
     // ✅ نظام الكلمات الممنوعة
@@ -241,6 +272,9 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.isChatInputCommand()) {
+        // ✅ ري بلاي: تسجيل أوامر هذا البوت (بدون انتظار عشان ما يبطّئ الرد)
+        replayModule.logOwnCommand(interaction).catch(() => {});
+
         try {
             if (interaction.commandName === 'welcome_setup') {
                 await welcomeModule.handleWelcomeSetup(interaction);
@@ -311,6 +345,28 @@ client.on('interactionCreate', async interaction => {
             } else if (interaction.commandName === 'set-record-channel') {
                 // ✅ تحديد روم رسالة RAID RECORD
                 await raidEndModule.handleSetRecordChannel(interaction);
+            }
+            // ✅ أوامر ري بلاي (تسجيل الأوامر)
+            else if (interaction.commandName === 'set-replay-channel') {
+                await replayModule.handleSetReplayChannel(interaction);
+            } else if (interaction.commandName === 'replay-off') {
+                await replayModule.handleReplayOff(interaction);
+            }
+            // ✅ أوامر الرد التلقائي
+            else if (interaction.commandName === 'autoreply-add') {
+                await autoReplyModule.handleAdd(interaction);
+            } else if (interaction.commandName === 'autoreply-remove') {
+                await autoReplyModule.handleRemove(interaction);
+            } else if (interaction.commandName === 'autoreply-list') {
+                await autoReplyModule.handleList(interaction);
+            }
+            // ✅ أوامر الاختصارات
+            else if (interaction.commandName === 'shortcut-add') {
+                await shortcutsModule.handleAdd(interaction);
+            } else if (interaction.commandName === 'shortcut-remove') {
+                await shortcutsModule.handleRemove(interaction);
+            } else if (interaction.commandName === 'shortcut-list') {
+                await shortcutsModule.handleList(interaction);
             }
             // ✅ أمر لاينات الرايد (RAID LINES)
             else if (interaction.commandName === 'raid-lines') {
@@ -456,6 +512,15 @@ client.on('interactionCreate', async interaction => {
             await cloneModule.handleSelect(interaction);
         } catch (e) {
             console.error("خطأ في قائمة النسخ:", e);
+        }
+    }
+
+    // ✅ قائمة اختيار أمر الاختصار (/shortcut-add)
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('sc_')) {
+        try {
+            await shortcutsModule.handleSelect(interaction);
+        } catch (e) {
+            console.error("خطأ في قائمة الاختصارات:", e);
         }
     }
 
