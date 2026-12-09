@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
 const idModule = require('./id.js');
@@ -9,11 +9,32 @@ const GIF_BANNER_URL = "https://cdn.discordapp.com/attachments/14792141565604660
 
 const OWNER_ID = "1107355943408259112";
 const BYPASS_IDS = new Set([OWNER_ID, "1182323811341840447"]);
+
+// ✅ اليوزرات المسموح لها تستخدم /raid-record (تعديل Wins / Losses / Peace / Total)
+// الأونر + البايباس مسموحين تلقائياً، ضيف الـ IDs الباقية هنا:
+const RECORD_EXTRA_IDS = [
+    // "ضع_الايدي_هنا",
+    // "ضع_الايدي_الثاني_هنا",
+];
+const RECORD_IDS = new Set([...BYPASS_IDS, ...RECORD_EXTRA_IDS]);
+
 const adminCooldows = new Map();
 const pendingRaids = new Map(); // بيانات النافذة الأولى بانتظار النافذة الثانية
 
 function newGuildData() {
-    return { raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [], top_roles: {} };
+    return {
+        raider_stats: {}, win_streak: 0, roblox_users: {}, member_countries: {}, custom_avatars: {}, blacklist: [], top_roles: {},
+        record: { wins: 0, losses: 0, peace: 0, total: 0 }
+    };
+}
+
+// ✅ يضمن وجود سجل الرايدات (wins / losses / peace / total) كأرقام صحيحة
+function ensureRecord(g) {
+    if (!g.record || typeof g.record !== 'object') g.record = {};
+    for (const k of ['wins', 'losses', 'peace', 'total']) {
+        if (typeof g.record[k] !== 'number' || isNaN(g.record[k])) g.record[k] = 0;
+    }
+    return g.record;
 }
 
 function loadRaidData() {
@@ -27,6 +48,7 @@ function loadRaidData() {
                     if (!d[g].custom_avatars) d[g].custom_avatars = {};
                     if (!d[g].blacklist) d[g].blacklist = [];
                     if (!d[g].top_roles) d[g].top_roles = {};
+                    ensureRecord(d[g]);
                 }
             }
             return d;
@@ -39,6 +61,27 @@ function loadRaidData() {
 
 function saveRaidData(d) {
     fs.writeFileSync(DATA_FILE, JSON.stringify(d, null, 4), 'utf8');
+}
+
+// ⏳ الثواني المتبقية على الكولداون (0 = ما في كولداون)
+function getCooldownRemaining(gid) {
+    const now = Date.now() / 1000;
+    const cd = 3 * 3600;
+    if (adminCooldows.has(gid)) {
+        const passed = now - adminCooldows.get(gid);
+        if (passed < cd) return Math.floor(cd - passed);
+    }
+    return 0;
+}
+
+// ✅ نص رسالة RAID RECORD
+function buildRecordContent(rec) {
+    return `◄══════════《 𝐑𝐀𝐈𝐃 𝐑𝐄𝐂𝐎𝐑𝐃 》══════════►\n\n` +
+        `╭─〔 𝐖𝐈𝐍𝐒 〕─╮\n╰➤ ${rec.wins}\n\n` +
+        `╭─〔 𝐋𝐎𝐒𝐒𝐄𝐒 〕─╮\n╰➤ ${rec.losses}\n\n` +
+        `╭─〔 𝐓𝐎𝐓𝐀𝐋 𝐑𝐀𝐈𝐃𝐒 〕─╮\n╰➤ ${rec.total}\n\n` +
+        `╭─〔 𝐏𝐄𝐀𝐂𝐄 〕─╮\n╰➤ ${rec.peace}\n\n` +
+        `@here`;
 }
 
 class RobloxTopAvatarModal extends ModalBuilder {
@@ -226,6 +269,11 @@ module.exports = {
 
         data[gid].win_streak = (data[gid].win_streak || 0) + 1;
 
+        // ✅ سجل الرايدات: فوز جديد + زيادة التوتل
+        const rec = ensureRecord(data[gid]);
+        rec.wins += 1;
+        rec.total += 1;
+
         const managedBy = (interaction.fields.getTextInputValue("managed_by") || "").trim() || interaction.user.toString();
         const mvpsText = interaction.fields.getTextInputValue("mvps_input");
         const superText = (interaction.fields.getTextInputValue("super_mvps") || "").trim();
@@ -286,6 +334,13 @@ module.exports = {
 
         await interaction.channel.send({ content: "🏁 **Raid Report:**", embeds: [emb] });
         await interaction.editReply({ content: "✅ | تم تسجيل الرايد وإضافة النقاط وتحديث اللوحات بنجاح تام!" });
+
+        // ✅ تحديث رسالة RAID RECORD
+        try {
+            await module.exports.updateRecordBoard(interaction.client, gid, interaction.guild);
+        } catch (e) {
+            console.error("خطأ في تحديث RAID RECORD:", e);
+        }
 
         await module.exports.updateAllTops(interaction.client, gid, interaction.guild);
     },
@@ -383,6 +438,179 @@ module.exports = {
         .setDescription('إزالة رتبة توب معين')
         .addIntegerOption(o => o.setName('top_number').setDescription('رقم التوب (1-20)').setRequired(true).setMinValue(1).setMaxValue(20))
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+    // ✅ أوامر RAID RECORD
+    setRecordChannelCommand: new SlashCommandBuilder()
+        .setName('set-record-channel')
+        .setDescription('تحديد روم رسالة RAID RECORD (سجل الفوز والخسارة)')
+        .addChannelOption(o => o.setName('channel').setDescription('الروم').setRequired(true)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
+
+    raidRecordCommand: new SlashCommandBuilder()
+        .setName('raid-record')
+        .setDescription('التحكم بأرقام RAID RECORD (بدون خيارات = عرض الأرقام الحالية)')
+        .addIntegerOption(o => o.setName('wins').setDescription('عدد الفوز').setRequired(false).setMinValue(0))
+        .addIntegerOption(o => o.setName('losses').setDescription('عدد الخسارة').setRequired(false).setMinValue(0))
+        .addIntegerOption(o => o.setName('peace').setDescription('عدد البيس').setRequired(false).setMinValue(0))
+        .addIntegerOption(o => o.setName('total').setDescription('التوتل رايدز').setRequired(false).setMinValue(0)),
+
+    // ✅ تحديث (أو إرسال) رسالة RAID RECORD في الروم المحدد
+    async updateRecordBoard(client, gid, guild) {
+        const data = loadRaidData();
+        const g = data[gid];
+        if (!g || !g.record_channel_id) return { ok: false, reason: 'no_channel' };
+
+        const channel = guild.channels.cache.get(g.record_channel_id) || await guild.channels.fetch(g.record_channel_id).catch(() => null);
+        if (!channel) return { ok: false, reason: 'bad_channel' };
+
+        const content = buildRecordContent(ensureRecord(g));
+        const allowedMentions = { parse: ['everyone'] };
+
+        if (g.record_message_id) {
+            const msg = await channel.messages.fetch(g.record_message_id).catch(() => null);
+            if (msg) {
+                try {
+                    await msg.edit({ content, allowedMentions });
+                    return { ok: true };
+                } catch (e) {
+                    console.error("فشل تعديل رسالة RAID RECORD، راح أرسل وحدة جديدة:", e.message);
+                }
+            }
+        }
+
+        try {
+            const newMsg = await channel.send({ content, allowedMentions });
+            g.record_message_id = newMsg.id;
+            saveRaidData(data);
+            return { ok: true };
+        } catch (e) {
+            console.error("فشل إرسال رسالة RAID RECORD:", e.message);
+            return { ok: false, reason: 'send_failed' };
+        }
+    },
+
+    async handleSetRecordChannel(interaction) {
+        if (!RECORD_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+            await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
+            return;
+        }
+        await interaction.deferReply({ ephemeral: true });
+
+        const gid = interaction.guildId;
+        const channel = interaction.options.getChannel('channel');
+        const data = loadRaidData();
+        if (!data[gid]) data[gid] = newGuildData();
+        ensureRecord(data[gid]);
+
+        data[gid].record_channel_id = channel.id;
+        delete data[gid].record_message_id; // رسالة جديدة بالروم الجديد
+        saveRaidData(data);
+
+        const r = await module.exports.updateRecordBoard(interaction.client, gid, interaction.guild);
+        if (r.ok) {
+            await interaction.editReply({ content: `✅ | تم تعيين روم RAID RECORD إلى ${channel} وإرسال الرسالة.` });
+        } else {
+            await interaction.editReply({ content: `⚠️ | تم حفظ الروم ${channel} لكن ما قدرت أرسل الرسالة (تأكد من صلاحيات البوت بالروم).` });
+        }
+    },
+
+    async handleRaidRecord(interaction) {
+        if (!RECORD_IDS.has(interaction.user.id)) {
+            await interaction.reply({ content: "❌ | هذا الأمر مخصص لأشخاص معينين فقط!", ephemeral: true });
+            return;
+        }
+        await interaction.deferReply({ ephemeral: true });
+
+        const gid = interaction.guildId;
+        const wins = interaction.options.getInteger('wins');
+        const losses = interaction.options.getInteger('losses');
+        const peace = interaction.options.getInteger('peace');
+        const total = interaction.options.getInteger('total');
+
+        const data = loadRaidData();
+        if (!data[gid]) data[gid] = newGuildData();
+        const rec = ensureRecord(data[gid]);
+
+        // بدون خيارات = عرض فقط
+        if (wins === null && losses === null && peace === null && total === null) {
+            await interaction.editReply({
+                content: `📊 | **RAID RECORD الحالي:**\n🏆 Wins: \`${rec.wins}\`\n💀 Losses: \`${rec.losses}\`\n🕊️ Peace: \`${rec.peace}\`\n🔢 Total: \`${rec.total}\``
+            });
+            return;
+        }
+
+        if (wins !== null) rec.wins = wins;
+        if (losses !== null) rec.losses = losses;
+        if (peace !== null) rec.peace = peace;
+        if (total !== null) rec.total = total;
+        saveRaidData(data);
+
+        const r = await module.exports.updateRecordBoard(interaction.client, gid, interaction.guild);
+        let text = `✅ | تم التحديث:\n🏆 Wins: \`${rec.wins}\`\n💀 Losses: \`${rec.losses}\`\n🕊️ Peace: \`${rec.peace}\`\n🔢 Total: \`${rec.total}\``;
+        if (!r.ok) {
+            text += r.reason === 'no_channel'
+                ? "\n⚠️ | ما في روم محدد للرسالة، استخدم `/set-record-channel`."
+                : "\n⚠️ | ما قدرت أحدّث الرسالة (تأكد من الروم وصلاحيات البوت).";
+        }
+        await interaction.editReply({ content: text });
+    },
+
+    // ✅ أزرار نتيجة الرايد: WIN / PEACE / LOSS
+    async handleRaidResultButton(interaction) {
+        const isBypass = BYPASS_IDS.has(interaction.user.id);
+        if (!isBypass && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+            await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
+            return;
+        }
+
+        const result = interaction.customId.replace('raid_result_', '');
+        if (!['win', 'loss', 'peace'].includes(result)) return;
+
+        const gid = interaction.guildId;
+
+        if (!isBypass) {
+            const rem = getCooldownRemaining(gid);
+            if (rem > 0) {
+                await interaction.reply({ content: `⏳ انتظر \`${Math.floor(rem / 3600)}س و ${Math.floor((rem % 3600) / 60)}د\``, ephemeral: true });
+                return;
+            }
+            adminCooldows.set(gid, Date.now() / 1000);
+        }
+
+        // WIN: يكمل النظام القديم (نافذة السكور) - الفوز يُسجّل عند نشر التقرير
+        if (result === 'win') {
+            await interaction.showModal(new RaidEndInfoModal());
+            return;
+        }
+
+        // LOSS / PEACE: تحديث السجل فقط بدون تقرير سكور
+        await interaction.deferUpdate();
+
+        const data = loadRaidData();
+        if (!data[gid]) data[gid] = newGuildData();
+        const rec = ensureRecord(data[gid]);
+
+        if (result === 'loss') {
+            rec.losses += 1;
+            rec.total += 1;
+            data[gid].win_streak = 0; // الخسارة تكسر ستريك الفوز
+        } else {
+            rec.peace += 1;
+        }
+        saveRaidData(data);
+
+        const r = await module.exports.updateRecordBoard(interaction.client, gid, interaction.guild);
+
+        let text = result === 'loss'
+            ? "✅ | تم تسجيل **LOSS** وتحديث RAID RECORD."
+            : "✅ | تم تسجيل **PEACE** وتحديث RAID RECORD.";
+        if (!r.ok) {
+            text += r.reason === 'no_channel'
+                ? "\n⚠️ | ما في روم محدد للرسالة، استخدم `/set-record-channel`."
+                : "\n⚠️ | ما قدرت أحدّث الرسالة (تأكد من الروم وصلاحيات البوت).";
+        }
+        await interaction.editReply({ content: text, components: [] });
+    },
 
     async handleSetTopRole(interaction) {
         if (!BYPASS_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
@@ -576,25 +804,32 @@ module.exports = {
         await module.exports.updateAllTops(interaction.client, gid, interaction.guild);
     },
 
+    // ✅ /end-raid: يعرض أزرار النتيجة (WIN / PEACE / LOSS) بدل فتح النافذة مباشرة
     async handleEndRaid(interaction) {
-        if (BYPASS_IDS.has(interaction.user.id)) {
-            await interaction.showModal(new RaidEndInfoModal());
-            return;
+        const isBypass = BYPASS_IDS.has(interaction.user.id);
+        if (!isBypass) {
+            if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+                await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
+                return;
+            }
+            const rem = getCooldownRemaining(interaction.guildId);
+            if (rem > 0) {
+                await interaction.reply({ content: `⏳ انتظر \`${Math.floor(rem / 3600)}س و ${Math.floor((rem % 3600) / 60)}د\``, ephemeral: true });
+                return;
+            }
         }
-        if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
-            await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
-            return;
-        }
-        const gid = interaction.guildId;
-        const now = Date.now() / 1000;
-        const cd = 3 * 3600;
-        if (adminCooldows.has(gid) && now - adminCooldows.get(gid) < cd) {
-            const rem = Math.floor(cd - (now - adminCooldows.get(gid)));
-            await interaction.reply({ content: `⏳ انتظر \`${Math.floor(rem / 3600)}س و ${Math.floor((rem % 3600) / 60)}د\``, ephemeral: true });
-            return;
-        }
-        adminCooldows.set(gid, now);
-        await interaction.showModal(new RaidEndInfoModal());
+
+        const row = new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId("raid_result_win").setLabel("WIN").setEmoji("🏆").setStyle(ButtonStyle.Success),
+            new ButtonBuilder().setCustomId("raid_result_peace").setLabel("PEACE").setEmoji("🕊️").setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId("raid_result_loss").setLabel("LOSS").setEmoji("💀").setStyle(ButtonStyle.Danger)
+        );
+
+        await interaction.reply({
+            content: "🏁 | اختر نتيجة الرايد:",
+            components: [row],
+            ephemeral: true
+        });
     },
 
     async handleSetRoblox(interaction) {
