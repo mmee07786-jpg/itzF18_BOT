@@ -32,4 +32,24 @@ app.get('/dashboard', requireLogin, (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`الموقع شغال على المنفذ ${PORT}`));
+app.listen(PORT, async () => {
+    console.log(`الموقع شغال على المنفذ ${PORT}`);
+
+    // رابط جاهز من الاستضافة (لو موجود)
+    const known = process.env.RENDER_EXTERNAL_URL || process.env.RAILWAY_PUBLIC_DOMAIN
+        || process.env.PUBLIC_URL || process.env.APP_URL || process.env.URL;
+    if (known) console.log(`🔗 رابط الموقع المحتمل: ${known}`);
+
+    // عنوان السيرفر العام (جرّب تفتحه من المتصفح)
+    try {
+        const r = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(5000) });
+        const { ip } = await r.json();
+        console.log(`🌐 عنوان السيرفر العام: http://${ip}:${PORT}/login.html`);
+    } catch (_) {
+        console.log('🌐 ما قدرت أجيب عنوان السيرفر العام.');
+    }
+
+    // أسماء المتغيرات اللي ممكن تحتوي رابط (الأسماء فقط بدون القيم)
+    const keys = Object.keys(process.env).filter(k => /URL|DOMAIN|HOST|PORT/i.test(k));
+    console.log('📋 متغيرات محتملة للرابط:', keys.join(', ') || 'لا شيء');
+});
