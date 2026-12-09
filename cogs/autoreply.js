@@ -7,24 +7,75 @@ const path = require('path');
 //  كلمة معينة → البوت يرد بنص أو صورة/GIF
 // ═══════════════════════════════════════════════
 
-const DATA_FILE = path.join(__dirname, '../autoreply_data.json');
+// 📁 مكان الحفظ: افتراضياً نفس المكان القديم. إذا استضافتك تمسح الملفات عند الريستارت،
+//    حط متغير DATA_DIR يشير لمجلد دائم (Volume / Persistent Storage)
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..');
+const DATA_FILE = path.join(DATA_DIR, 'autoreply_data.json');
+const BACKUP_FILE = DATA_FILE + '.bak';
+const TAG = '[autoreply]';
+const SAVE_WARN = "\n⚠️ | تنبيه: ما قدرت أحفظ بالملف (الاستضافة ما تسمح بالكتابة)، والتعديل راح يضيع عند الريستارت.";
+// 👁️ false = الأوامر تظهر بقائمة السلاش لكل الأعضاء (والتنفيذ يبقى للأدمن فقط بفحص canManage)
+//    true  = تظهر للأدمن فقط (وتختفي عند أي شخص ما عنده Administrator أو إذا الإدارة غيّرت صلاحياتها من Integrations)
+const ADMIN_ONLY_VISIBILITY = false;
+const DEFAULT_PERMS = ADMIN_ONLY_VISIBILITY ? PermissionFlagsBits.Administrator : null;
 const EMBED_COLOR = 0x8B0000;
 
 // ⚙️ الصلاحيات: فقط اللي عنده صلاحية Administrator بالسيرفر (ما في يوزرات ثابتة)
 
 // ───── تخزين سريع بالذاكرة (الرد فوري بدون قراءة ملف كل رسالة) ─────
 let cache = null;
+let lastSaveOk = true;
+
+function readValid(file) {
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('صيغة الملف غير صحيحة');
+    return d;
+}
+
+// 📥 تحميل البيانات: الملف الأساسي ← النسخة الاحتياطية ← بداية جديدة
+//    (الملف التالف ما ينمسح أبداً، ينحفظ منه نسخة .corrupt عشان تقدر ترجعه)
 function load() {
     if (cache) return cache;
-    try {
-        cache = fs.existsSync(DATA_FILE) ? JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) : {};
-    } catch (e) {
-        cache = {};
+    for (const file of [DATA_FILE, BACKUP_FILE]) {
+        if (!fs.existsSync(file)) continue;
+        try {
+            cache = readValid(file);
+            if (file === BACKUP_FILE) {
+                console.warn(`${TAG} الملف الأساسي تالف أو مفقود — تم الاسترجاع من النسخة الاحتياطية.`);
+                save();
+            }
+            console.log(`${TAG} تم تحميل بيانات ${Object.keys(cache).length} سيرفر من ${DATA_FILE}`);
+            return cache;
+        } catch (e) {
+            console.error(`${TAG} فشل قراءة ${file}: ${e.message}`);
+            try { fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`); } catch (_) {}
+        }
     }
+    cache = {};
+    console.log(`${TAG} ما لقيت بيانات قديمة، بداية جديدة (${DATA_FILE})`);
     return cache;
 }
+
+// 💾 حفظ آمن: نكتب بملف مؤقت ثم نبدّل (إذا انقطع البوت بنص الكتابة ما يتلف الملف) + نسخة احتياطية
 function save() {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(load(), null, 4), 'utf8');
+    try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        const tmp = DATA_FILE + '.tmp';
+        const fd = fs.openSync(tmp, 'w');
+        try {
+            fs.writeSync(fd, JSON.stringify(load(), null, 4));
+            fs.fsyncSync(fd);
+        } finally {
+            fs.closeSync(fd);
+        }
+        fs.renameSync(tmp, DATA_FILE);
+        try { fs.copyFileSync(DATA_FILE, BACKUP_FILE); } catch (_) {}
+        lastSaveOk = true;
+    } catch (e) {
+        lastSaveOk = false;
+        console.error(`${TAG} فشل حفظ البيانات: ${e.message}`);
+    }
+    return lastSaveOk;
 }
 
 function hasOwn(o, k) {
@@ -44,7 +95,7 @@ function isDirectImage(url) {
 module.exports = {
     autoReplyAddCommand: new SlashCommandBuilder()
         .setName('autoreply-add')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('إضافة رد تلقائي على كلمة معينة')
         .addStringOption(o => o.setName('trigger').setDescription('الكلمة اللي لما تنكتب البوت يرد').setRequired(true).setMaxLength(100))
@@ -62,14 +113,14 @@ module.exports = {
 
     autoReplyRemoveCommand: new SlashCommandBuilder()
         .setName('autoreply-remove')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('حذف رد تلقائي')
         .addStringOption(o => o.setName('trigger').setDescription('الكلمة المراد حذف ردها').setRequired(true).setMaxLength(100)),
 
     autoReplyListCommand: new SlashCommandBuilder()
         .setName('autoreply-list')
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDefaultMemberPermissions(DEFAULT_PERMS)
         .setDMPermission(false)
         .setDescription('عرض كل الردود التلقائية'),
 
@@ -131,13 +182,14 @@ module.exports = {
         if (!data[interaction.guildId]) data[interaction.guildId] = {};
         const existed = hasOwn(data[interaction.guildId], key);
         data[interaction.guildId][key] = { type, reply, match };
-        save();
+        const saved = save();
 
         await interaction.reply({
             content: `✅ | ${existed ? 'تم تحديث' : 'تم إضافة'} الرد التلقائي:\n` +
                 `**الكلمة:** \`${trigger}\`\n` +
                 `**النوع:** ${type === 'image' ? 'صورة / GIF' : 'نص'}\n` +
-                `**المطابقة:** ${match === 'contains' ? 'تحتوي الكلمة' : 'تساوي الكلمة تماماً'}`,
+                `**المطابقة:** ${match === 'contains' ? 'تحتوي الكلمة' : 'تساوي الكلمة تماماً'}` +
+                (saved ? '' : SAVE_WARN),
             ephemeral: true
         });
     },
@@ -153,8 +205,8 @@ module.exports = {
 
         if (g && hasOwn(g, key)) {
             delete g[key];
-            save();
-            await interaction.reply({ content: `✅ | تم حذف الرد التلقائي للكلمة \`${key}\``, ephemeral: true });
+            const saved = save();
+            await interaction.reply({ content: `✅ | تم حذف الرد التلقائي للكلمة \`${key}\`` + (saved ? '' : SAVE_WARN), ephemeral: true });
             return;
         }
         await interaction.reply({ content: `❌ | ما في رد تلقائي مسجل للكلمة \`${key}\``, ephemeral: true });
