@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تسجيل الدخول</title>
+<style>
+    :root {
+        --bg: #ffffff;
+        --card: #f4f4f6;
+        --text: #1a1a1f;
+        --muted: #6b6b76;
+        --red: #e53935;
+        --red-hover: #c62828;
+    }
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --bg: #0f0f13;
+            --card: #1a1a21;
+            --text: #f2f2f5;
+            --muted: #9a9aa5;
+        }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+    }
+    .card {
+        background: var(--card);
+        border-radius: 16px;
+        padding: 32px 24px;
+        width: 100%;
+        max-width: 380px;
+        text-align: center;
+    }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    p { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+    .btn-discord {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        width: 100%;
+        padding: 14px 20px;
+        background: var(--red);
+        color: #fff;
+        border: 0;
+        border-radius: 10px;
+        font-size: 16px;
+        font-weight: 700;
+        text-decoration: none;
+        cursor: pointer;
+        transition: background .15s, transform .05s;
+    }
+    .btn-discord:hover { background: var(--red-hover); }
+    .btn-discord:active { transform: scale(.98); }
+    .avatar {
+        width: 88px; height: 88px;
+        border-radius: 50%;
+        margin-bottom: 12px;
+        object-fit: cover;
+    }
+    .error { color: var(--red); margin-bottom: 16px; font-size: 14px; }
+    .hidden { display: none; }
+    .btn-out { margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="card">
+    <!-- حالة: غير مسجل -->
+    <div id="guest" class="hidden">
+        <h1>تسجيل الدخول</h1>
+        <p>سجّل دخولك باستخدام حساب ديسكورد</p>
+        <div id="err" class="error hidden"></div>
+        <a class="btn-discord" href="/auth/discord">تسجيل الدخول عبر ديسكورد</a>
+    </div>
+
+    <!-- حالة: مسجل -->
+    <div id="user" class="hidden">
+        <img id="avatar" class="avatar" alt="">
+        <h1 id="uname"></h1>
+        <p id="uid"></p>
+        <button id="logout" class="btn-discord btn-out" type="button">تسجيل الخروج</button>
+    </div>
+</div>
+
+<script>
+(async function () {
+    const guest = document.getElementById('guest');
+    const userBox = document.getElementById('user');
+
+    const params = new URLSearchParams(location.search);
+    const err = document.getElementById('err');
+    if (params.get('error')) {
+        err.textContent = params.get('error') === 'denied'
+            ? 'تم إلغاء تسجيل الدخول.'
+            : 'صار خطأ أثناء تسجيل الدخول، جرّب مرة ثانية.';
+        err.classList.remove('hidden');
+    }
+
+    try {
+        const res = await fetch('/auth/me', { credentials: 'same-origin' });
+        const data = await res.json();
+        if (data.user) {
+            document.getElementById('avatar').src = data.user.avatar;
+            document.getElementById('uname').textContent = data.user.name;
+            document.getElementById('uid').textContent = 'ID: ' + data.user.id;
+            userBox.classList.remove('hidden');
+        } else {
+            guest.classList.remove('hidden');
+        }
+    } catch (e) {
+        guest.classList.remove('hidden');
+    }
+
+    document.getElementById('logout').addEventListener('click', async function () {
+        try { await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) {}
+        location.href = '/login.html';
+    });
+})();
+</script>
+</body>
+</html>
