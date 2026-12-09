@@ -4,7 +4,7 @@ const path = require('path');
 
 // ═══════════════════════════════════════════════
 //  💬 الرد التلقائي (AUTO REPLY)
-//  كلمة معينة → البوت يرد بنص أو صورة/GIF
+//  كلمة معينة → البوت يرد بنص أو صورة/GIF (رسالة عادية بدون إيمبد)
 // ═══════════════════════════════════════════════
 
 // 📁 مكان الحفظ: افتراضياً نفس المكان القديم. إذا استضافتك تمسح الملفات عند الريستارت،
@@ -19,6 +19,9 @@ const SAVE_WARN = "\n⚠️ | تنبيه: ما قدرت أحفظ التعديل 
 const ADMIN_ONLY_VISIBILITY = false;
 const DEFAULT_PERMS = ADMIN_ONLY_VISIBILITY ? PermissionFlagsBits.Administrator : null;
 const EMBED_COLOR = 0x8B0000;
+
+// أقصى حجم صورة نرفعها كمرفق (إذا أكبر نرسل الرابط عادي)
+const MAX_UPLOAD_BYTES = 9 * 1024 * 1024;
 
 // ⚙️ الصلاحيات: فقط اللي عنده صلاحية Administrator بالسيرفر (ما في يوزرات ثابتة)
 
@@ -137,10 +140,37 @@ function canManage(interaction) {
     return Boolean(interaction.memberPermissions && interaction.memberPermissions.has(PermissionFlagsBits.Administrator));
 }
 
-// رابط صورة مباشر؟ (يتعرض كصورة داخل Embed) وإلا نرسله كرابط عادي وديسكورد يعرضه
+// رابط صورة مباشر؟ (png / jpg / gif / webp أو رابط من ديسكورد نفسه)
 const IMG_RE = /\.(png|jpe?g|gif|webp)(\?.*)?$/i;
 function isDirectImage(url) {
     return IMG_RE.test(url) || /^https?:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\//i.test(url);
+}
+
+// 🖼️ إرسال الصورة/GIF بشكل طبيعي (رسالة عادية، بدون إيمبد وبدون ما يظهر الرابط)
+//   - رابط مباشر: نحمّل الصورة ونرفعها كمرفق → تظهر مثل ما شخص يرسلها
+//   - رابط ثاني (مثل Tenor / Giphy): نرسله كرسالة عادية وديسكورد يعرضه GIF لحاله
+//   - إذا فشل التحميل أو الحجم كبير: نرسل الرابط عادي
+async function sendImage(channel, url) {
+    if (isDirectImage(url)) {
+        try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const type = (res.headers.get('content-type') || '').toLowerCase();
+            if (!type.startsWith('image/')) throw new Error('ليس صورة');
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length > MAX_UPLOAD_BYTES) throw new Error('الحجم كبير');
+
+            const ext = type.includes('gif') ? 'gif'
+                : type.includes('png') ? 'png'
+                : type.includes('webp') ? 'webp'
+                : 'jpg';
+            await channel.send({ files: [{ attachment: buf, name: `image.${ext}` }] });
+            return;
+        } catch (e) {
+            console.warn(`${TAG} تعذر رفع الصورة كمرفق (${e.message})، راح أرسل الرابط عادي.`);
+        }
+    }
+    await channel.send({ content: url, allowedMentions: { parse: [] } });
 }
 
 module.exports = {
@@ -197,12 +227,7 @@ module.exports = {
         if (!hit) return false;
 
         if (hit.type === 'image') {
-            if (isDirectImage(hit.reply)) {
-                const emb = new EmbedBuilder().setColor(EMBED_COLOR).setImage(hit.reply);
-                await message.channel.send({ embeds: [emb] });
-            } else {
-                await message.channel.send({ content: hit.reply });
-            }
+            await sendImage(message.channel, hit.reply);
         } else {
             await message.channel.send({ content: hit.reply, allowedMentions: { parse: [] } });
         }
