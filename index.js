@@ -55,7 +55,8 @@ const client = new Client({
 
 client.commands = new Collection();
 
-client.once('ready', async () => {
+// ✅ clientReady بدل ready (ready صار مهجور)
+client.once('clientReady', async () => {
     console.log(`البوت جاهز الان ويعمل باسم ${client.user.tag} (ID: ${client.user.id})`);
 
     const modulesList = [
@@ -139,6 +140,20 @@ client.once('ready', async () => {
         console.log("✅ تم تسجيل أمر /clear");
     } catch (e) {
         console.log(`⚠️ فشل تسجيل أمر /clear: ${e.message}`);
+    }
+
+    // ✅ تسجيل أمر التكت (/تكت) وحذف الأمر القديم /ticket اللي ما عنده معالج
+    try {
+        const ticketsModule = require('./cogs/tickets.js');
+        const existingCmds = await client.application.commands.fetch();
+        for (const cmd of existingCmds.filter(c => c.name === 'ticket').values()) {
+            await client.application.commands.delete(cmd.id);
+            console.log('🗑️ تم حذف الأمر القديم /ticket');
+        }
+        await client.application.commands.create(ticketsModule.ticketCommand.toJSON());
+        console.log('✅ تم تسجيل الأمر /تكت');
+    } catch (e) {
+        console.log(`⚠️ فشل تسجيل أمر التكت: ${e.message}`);
     }
 
     // ✅ حذف الأوامر القديمة من ديسكورد (الموسيقى + remove_badword)
@@ -485,6 +500,8 @@ client.on('interactionCreate', async interaction => {
                 await cloneModule.handleButton(interaction);
             } else if (interaction.customId.startsWith('ms_')) {
                 await messengerModule.handleButton(interaction);
+            } else if (interaction.customId.startsWith('tk_')) {
+                // ✅ أزرار نظام التذاكر: تُعالج بآخر الملف (tickets.handleInteraction) — لا نمررها لـ raid_start
             } else {
                 await raidStartModule.handleButtonInteraction(interaction);
             }
@@ -569,11 +586,17 @@ client.on('interactionCreate', async interaction => {
         if (spyModule && spyModule.handleInteraction) {
             await spyModule.handleInteraction(interaction, client);
         }
+    } catch (e) {}
+
+    // ✅ نظام التذاكر (/تكت + كل الأزرار والقوائم والنوافذ tk_*) — منفصل عن spy عشان خطأ واحد ما يعطّل الثاني
+    try {
         const ticketsModule = require('./cogs/tickets.js');
         if (ticketsModule && ticketsModule.handleInteraction) {
             await ticketsModule.handleInteraction(interaction, client);
         }
-    } catch (e) {}
+    } catch (e) {
+        console.error("خطأ في نظام التذاكر:", e);
+    }
 });
 
 client.on('messageReactionAdd', async (reaction, user) => {
