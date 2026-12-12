@@ -34,6 +34,19 @@ function getPing(g) {
   return typeof g.ping === 'string' ? g.ping : DEFAULT_PING;
 }
 
+// ✅ يشيل نفس العضو/الاسم من أي لاين ثاني (غير اللاين الجديد) — حتى ما يصير مكرر
+function removeFromOtherLines(g, val, exceptNum) {
+  const removed = [];
+  const target = String(val).toLowerCase();
+  for (const [k, v] of Object.entries(g.lines)) {
+    if (Number(k) !== exceptNum && String(v).toLowerCase() === target) {
+      delete g.lines[k];
+      removed.push(Number(k));
+    }
+  }
+  return removed;
+}
+
 // ---------- بناء الايمبد ----------
 function buildEmbed(g) {
   const sep = '─── ─── ─── ─── ─── ─── ─── ───';
@@ -55,6 +68,7 @@ function buildEmbed(g) {
         name: '📖 How to use',
         value:
           `\`q67\` → reserve your own line (members, 10s cooldown)\n` +
+          `\`q9\` → changed your mind? type the new number and your old line is cleared\n` +
           `\`q1 @user\` → put a member in a line (admins)\n` +
           `\`q @user\` → remove a member from the list (admins)\n` +
           `\`q4 name\` → use a plain-text name (admins)`,
@@ -126,8 +140,8 @@ function isAdmin(i) {
 }
 
 // ---------- أوامر q (بدون علامة !) ----------
-// العضو:  q67        → يحجز لاينه بنفسه (كل 10 ثواني، وما يكدر يشيل)
-// الإدارة: q1 @user   → يحط العضو بلاين 1
+// العضو:  q67        → يحجز لاينه بنفسه (كل 10 ثواني). إذا كان حاجز لاين قبل، ينتقل للجديد وينحذف القديم
+// الإدارة: q1 @user   → يحط العضو بلاين 1 (وينشال من لاينه القديم)
 //          q1         → يحط نفسه
 //          q @user    → يشيل العضو من القائمة
 // ترجع false إذا الرسالة كلام عادي، حتى تكمل باقي الأنظمة شغلها
@@ -189,10 +203,12 @@ async function handleMessage(message) {
   if (!isStaff) {
     const me = `<@${message.author.id}>`;
 
+    if (g.lines[num] === me) {
+      await reply('❌ انت حاجز هذا اللاين من قبل.');
+      return true;
+    }
     if (g.lines[num]) {
-      await reply(g.lines[num] === me
-        ? '❌ انت حاجز هذا اللاين من قبل.'
-        : '❌ هذا اللاين محجوز، وبس الإدارة تكدر تشيله.');
+      await reply('❌ هذا اللاين محجوز، وبس الإدارة تكدر تشيله.');
       return true;
     }
 
@@ -203,6 +219,8 @@ async function handleMessage(message) {
       return true;
     }
 
+    // ✅ إذا كان حاجز لاين قبل (مثلاً Q11) وكتب لاين جديد (Q9): ينحذف القديم ويبقى الجديد بس
+    removeFromOtherLines(g, me, num);
     g.lines[num] = me;
     cooldowns.set(key, Date.now() + MEMBER_COOLDOWN_MS);
     save(db);
@@ -224,7 +242,8 @@ async function handleMessage(message) {
   }
 
   if (num !== null) {
-    // إضافة: q1 @user
+    // إضافة: q1 @user (وينشال من لاينه القديم إذا كان بلاين ثاني)
+    removeFromOtherLines(g, val, num);
     g.lines[num] = val;
   } else {
     // حذف: q @user (يشيله من كل الاينات)
@@ -308,6 +327,7 @@ module.exports = {
       const name = interaction.options.getString('name');
       const val = user ? `<@${user.id}>` : name;
       if (!val) return interaction.reply({ content: '❌ حدد عضو أو اسم.', ephemeral: true });
+      removeFromOtherLines(g, val, line);
       g.lines[line] = val;
       save(db);
       await refreshMessage(interaction.client, g);
