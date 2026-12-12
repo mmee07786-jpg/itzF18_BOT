@@ -105,6 +105,7 @@ function parseColorName(s) {
 function newPanel(name, existing) {
     return {
         id: uid(existing), name,
+        mode: 'buttons', placeholder: '🎫 اختر نوع التذكرة...',
         channelId: null, categoryId: null, messageId: null, messageChannelId: null,
         outer: { title: '🎫 | مركز التذاكر', description: 'اضغط على أحد الأزرار بالأسفل لفتح تذكرة، وفريق الإدارة راح يرد عليك بأقرب وقت.', color: '#5865F2', image: '', thumbnail: '' },
         welcome: { title: '🎫 | تذكرة {button}', description: 'أهلاً بيك {user}!\nاشرح طلبك بالتفصيل وفريق الإدارة راح يرد عليك بأقرب وقت.', color: '#5865F2', image: '', thumbnail: '' },
@@ -113,10 +114,15 @@ function newPanel(name, existing) {
     };
 }
 function newButton(panel, label, emoji, color) {
-    return { id: uid(panel.buttons), label, emoji: emoji || '', color: color || 'gray', welcome: null, roles: [] };
+    return { id: uid(panel.buttons), label, emoji: emoji || '', color: color || 'gray', description: '', welcome: null, roles: [] };
 }
 const effWelcome = (panel, b) => (b && b.welcome) ? b.welcome : panel.welcome;
 const effRoles = (panel, b) => (b && b.roles && b.roles.length) ? b.roles : panel.roles;
+const unitOf = p => (p && p.mode === 'menu') ? 'خيار' : 'زر';
+function emojiObj(e) {
+    const m = /^<(a?):(\w+):(\d+)>$/.exec(e || '');
+    return m ? { animated: !!m[1], name: m[2], id: m[3] } : { name: e };
+}
 
 // ───────────────────────── بناء الرسائل ─────────────────────────
 function buildEmbed(cfg, vars) {
@@ -141,10 +147,26 @@ function panelButtonRows(panel) {
     for (let i = 0; i < btns.length; i += 5) rows.push(row(...btns.slice(i, i + 5)));
     return rows;
 }
+function panelComponents(panel) {
+    if (panel.mode === 'menu') {
+        const opts = Object.values(panel.buttons).slice(0, 25).map(b => {
+            const o = { label: short(b.label, 100), value: b.id };
+            if (b.description) o.description = short(b.description, 100);
+            if (b.emoji) o.emoji = emojiObj(b.emoji);
+            return o;
+        });
+        return [row(new StringSelectMenuBuilder()
+            .setCustomId(`tk_menu:${panel.id}`)
+            .setPlaceholder(short(panel.placeholder || 'اختر نوع التذكرة...', 150))
+            .setMinValues(1).setMaxValues(1)
+            .addOptions(opts))];
+    }
+    return panelButtonRows(panel);
+}
 function buildPanelMessage(guild, panel) {
     const embed = buildEmbed(panel.outer, { server: guild.name })
         .setFooter({ text: guild.name, iconURL: guild.iconURL() || undefined });
-    return { embeds: [embed], components: panelButtonRows(panel) };
+    return { embeds: [embed], components: panelComponents(panel) };
 }
 function controlsRow(claimedName, disabled) {
     return row(
@@ -296,8 +318,10 @@ function settingsPayload(guild, notice) {
 }
 
 function panelPayload(guild, panel, notice) {
+    const menu = panel.mode === 'menu';
+    const u = unitOf(panel);
     const roles = panel.roles.length ? panel.roles.map(r => `<@&${r}>`).join(' ') : 'لا يوجد';
-    const btnList = Object.values(panel.buttons).map(b => `${b.emoji || '▫️'} **${b.label}** ${(COLORS[b.color] || COLORS.gray).emoji}${b.welcome ? ' 👋' : ''}${b.roles.length ? ' 🔔' : ''}`).join('\n');
+    const btnList = Object.values(panel.buttons).map(b => `${b.emoji || '▫️'} **${b.label}**${menu ? (b.description ? ' — ' + short(b.description, 40) : '') : ' ' + (COLORS[b.color] || COLORS.gray).emoji}${b.welcome ? ' 👋' : ''}${b.roles.length ? ' 🔔' : ''}`).join('\n');
     const embed = new EmbedBuilder().setColor(parseColor(panel.outer.color)).setTitle(`🛠️ | تعديل التكت: ${panel.name}`)
         .setDescription([
             '📍 **الروم** — الروم اللي تنرسل بيه لوحة التذاكر.',
@@ -306,8 +330,10 @@ function panelPayload(guild, panel, notice) {
             '📝 **الرسالة الخارجية** — عنوان/نص/لون/صورة/مصغرة لرسالة اللوحة.',
             '👋 **الترحيبية** — الرسالة الافتراضية داخل التذكرة (+ صور).',
             '🔔 **المنشنات** — ايديات الرتب اللي يمنشنها البوت وتشوف التذكرة (يمنشن فاتح التذكرة دايماً).',
-            '➕ **إضافة زر** — زر جديد (تقديم، استفسار...) برسالة ترحيبية خاصة فيه.',
-            '🔘 **الأزرار** — تعدل أي زر: الاسم، اللون، الرسالة، المنشنات، الحذف.',
+            '🖼️ **نمط العرض** — تبدّل بين 🔘 أزرار و 📋 قائمة منسدلة (Dropdown) يختار منها العضو نوع التذكرة.',
+            '💬 **نص القائمة** — النص اللي يظهر على القائمة قبل الاختيار (نمط القائمة فقط).',
+            `➕ **إضافة ${u}** — ${u} جديد (تقديم، استفسار، شكوى...) برسالة ترحيبية ومنشنات خاصة فيه.`,
+            `${menu ? '📋' : '🔘'} **${menu ? 'الخيارات' : 'الأزرار'}** — تعدل أي ${u}: الاسم${menu ? ' والوصف' : ' واللون'}، الرسالة، المنشنات، الحذف.`,
             '👁️ **معاينة** — تشوف شكل رسالة الترحيب • 📤 **نشر/تحديث** — تنشر اللوحة أو تحدثها.'
         ].join('\n'))
         .addFields(
@@ -315,7 +341,8 @@ function panelPayload(guild, panel, notice) {
             { name: '📂 الكاتجري', value: panel.categoryId ? `<#${panel.categoryId}>` : 'بدون', inline: true },
             { name: '📤 الحالة', value: panel.messageId ? `✅ [منشور](https://discord.com/channels/${guild.id}/${panel.messageChannelId}/${panel.messageId})` : '⏳ غير منشور', inline: true },
             { name: '🔔 المنشنات الافتراضية', value: short(roles, 1000) },
-            { name: `🔘 الأزرار (${Object.keys(panel.buttons).length}/25)`, value: short(btnList || 'ما فيه أزرار — اضغط ➕ إضافة زر', 1000) }
+            { name: '🖼️ نمط العرض', value: menu ? `📋 قائمة منسدلة — «${short(panel.placeholder || 'اختر نوع التذكرة...', 80)}»` : '🔘 أزرار' },
+            { name: `${menu ? '📋 الخيارات' : '🔘 الأزرار'} (${Object.keys(panel.buttons).length}/25)`, value: short(btnList || `ما فيه ${menu ? 'خيارات' : 'أزرار'} — اضغط ➕ إضافة ${u}`, 1000) }
         );
     withNotice(embed, notice);
     return {
@@ -329,62 +356,76 @@ function panelPayload(guild, panel, notice) {
             row(mkBtn(`tk_p:welcome:${panel.id}`, 'الترحيبية', ButtonStyle.Primary, '👋'),
                 mkBtn(`tk_p:roles:${panel.id}`, 'المنشنات', ButtonStyle.Primary, '🔔'),
                 mkBtn(`tk_p:preview:${panel.id}`, 'معاينة', ButtonStyle.Secondary, '👁️'),
-                mkBtn(`tk_p:addbtn:${panel.id}`, 'إضافة زر', ButtonStyle.Success, '➕'),
-                mkBtn(`tk_p:btns:${panel.id}`, 'الأزرار', ButtonStyle.Secondary, '🔘')),
-            row(mkBtn(`tk_p:del:${panel.id}`, 'حذف التكت', ButtonStyle.Danger, '🗑️'),
+                mkBtn(`tk_p:addbtn:${panel.id}`, `إضافة ${u}`, ButtonStyle.Success, '➕'),
+                mkBtn(`tk_p:btns:${panel.id}`, menu ? 'الخيارات' : 'الأزرار', ButtonStyle.Secondary, menu ? '📋' : '🔘')),
+            row(mkBtn(`tk_p:mode:${panel.id}`, menu ? 'النمط: قائمة منسدلة' : 'النمط: أزرار', ButtonStyle.Primary, menu ? '📋' : '🔘'),
+                ...(menu ? [mkBtn(`tk_p:ph:${panel.id}`, 'نص القائمة', ButtonStyle.Secondary, '💬')] : []),
+                mkBtn(`tk_p:del:${panel.id}`, 'حذف التكت', ButtonStyle.Danger, '🗑️'),
                 mkBtn('tk_main:list', 'رجوع', ButtonStyle.Secondary, '⬅️'))
         ]
     };
 }
 
 function buttonsListPayload(panel, notice) {
+    const menu = panel.mode === 'menu';
+    const u = unitOf(panel);
     const list = Object.values(panel.buttons);
-    const embed = new EmbedBuilder().setColor(BRAND).setTitle(`🔘 | أزرار التكت: ${panel.name}`)
+    const embed = new EmbedBuilder().setColor(BRAND).setTitle(`${menu ? '📋 | خيارات' : '🔘 | أزرار'} التكت: ${panel.name}`)
         .setDescription(list.length
-            ? short(list.map((b, n) => `**${n + 1}.** ${b.emoji || '▫️'} **${b.label}** ${(COLORS[b.color] || COLORS.gray).emoji}`).join('\n'), 4000) + '\n\nاختر زر من القائمة لتعديله.'
-            : 'ما فيه أزرار بعد. اضغط ➕ إضافة زر.');
+            ? short(list.map((b, n) => `**${n + 1}.** ${b.emoji || '▫️'} **${b.label}**${menu ? (b.description ? ' — ' + short(b.description, 60) : '') : ' ' + (COLORS[b.color] || COLORS.gray).emoji}`).join('\n'), 3800) + `\n\nاختر ${u} من القائمة لتعديله.`
+            : `ما فيه ${menu ? 'خيارات' : 'أزرار'} بعد. اضغط ➕ إضافة ${u}.`);
     withNotice(embed, notice);
     const rows = [];
     if (list.length) {
-        rows.push(row(new StringSelectMenuBuilder().setCustomId(`tk_sel:btn:${panel.id}`).setPlaceholder('اختر زر لتعديله...')
+        rows.push(row(new StringSelectMenuBuilder().setCustomId(`tk_sel:btn:${panel.id}`).setPlaceholder(`اختر ${u} لتعديله...`)
             .addOptions(list.slice(0, 25).map(b => {
-                const o = { label: short(b.label, 100), value: b.id, description: short(`${(COLORS[b.color] || COLORS.gray).label}${b.welcome ? ' • ترحيبية خاصة' : ''}${b.roles.length ? ' • منشنات خاصة' : ''}`, 100) };
-                if (b.emoji) { try { o.emoji = b.emoji; } catch (e) {} }
+                const bits = [menu ? b.description : (COLORS[b.color] || COLORS.gray).label];
+                if (b.welcome) bits.push('ترحيبية خاصة');
+                if (b.roles.length) bits.push('منشنات خاصة');
+                const o = { label: short(b.label, 100), value: b.id, description: short(bits.filter(Boolean).join(' • ') || '—', 100) };
+                if (b.emoji) o.emoji = emojiObj(b.emoji);
                 return o;
             }))));
     }
-    rows.push(row(mkBtn(`tk_p:addbtn:${panel.id}`, 'إضافة زر', ButtonStyle.Success, '➕'),
-        mkBtn(`tk_sel:panel`, 'رجوع للتكت', ButtonStyle.Secondary, '⬅️').setCustomId(`tk_p:open:${panel.id}`)));
+    rows.push(row(mkBtn(`tk_p:addbtn:${panel.id}`, `إضافة ${u}`, ButtonStyle.Success, '➕'),
+        mkBtn('tk_p:open', 'رجوع للتكت', ButtonStyle.Secondary, '⬅️').setCustomId(`tk_p:open:${panel.id}`)));
     return { embeds: [embed], components: rows };
 }
 
 function buttonPayload(panel, b, notice) {
+    const menu = panel.mode === 'menu';
+    const u = unitOf(panel);
     const w = b.welcome;
     const roles = b.roles.length ? b.roles.map(r => `<@&${r}>`).join(' ') : (panel.roles.length ? `↩️ الافتراضية: ${panel.roles.map(r => `<@&${r}>`).join(' ')}` : 'لا يوجد');
-    const embed = new EmbedBuilder().setColor(BRAND).setTitle(`🔧 | تعديل الزر: ${b.label}`)
-        .setDescription([
-            '✏️ **الاسم** — اسم الزر والإيموجي.',
-            '🎨 **اللون** — لون الزر (أزرق/رمادي/أخضر/أحمر).',
-            '👋 **الترحيبية** — رسالة ترحيب خاصة بهذا الزر (+ صورة كبيرة ومصغرة).',
-            '🔔 **المنشنات** — رتب خاصة بهذا الزر بدل الافتراضية.',
-            '🔄 **افتراضي** — يرجّع الترحيبية والمنشنات للإعدادات الافتراضية للتكت.'
-        ].join('\n'))
+    const lines = [`✏️ **الاسم** — اسم ${u}${menu ? ' ووصفه' : ''} والإيموجي.`];
+    if (!menu) lines.push('🎨 **اللون** — لون الزر (أزرق/رمادي/أخضر/أحمر).');
+    lines.push(
+        `👋 **الترحيبية** — رسالة ترحيب خاصة بهذا ${u} (+ صورة كبيرة ومصغرة).`,
+        `🔔 **المنشنات** — رتب خاصة بهذا ${u} بدل الافتراضية.`,
+        '👁️ **معاينة** — تشوف شكل الرسالة الترحيبية.',
+        '🔄 **افتراضي** — يرجّع الترحيبية والمنشنات للإعدادات الافتراضية للتكت.');
+    const first = menu
+        ? `${b.emoji || '▫️'} ${b.label}${b.description ? `\n${b.description}` : '\n*بدون وصف*'}`
+        : `${b.emoji || '▫️'} ${b.label} • ${(COLORS[b.color] || COLORS.gray).emoji} ${(COLORS[b.color] || COLORS.gray).label}`;
+    const embed = new EmbedBuilder().setColor(BRAND).setTitle(`🔧 | تعديل ${u}: ${b.label}`)
+        .setDescription(lines.join('\n'))
         .addFields(
-            { name: '🏷️ الزر', value: `${b.emoji || '▫️'} ${b.label} • ${(COLORS[b.color] || COLORS.gray).emoji} ${(COLORS[b.color] || COLORS.gray).label}`, inline: false },
+            { name: menu ? '📋 الخيار' : '🏷️ الزر', value: short(first, 1000), inline: false },
             { name: '👋 الرسالة الترحيبية', value: w ? short(`**${w.title || '—'}**\n${w.description || ''}${w.image ? '\n🖼️ صورة' : ''}${w.thumbnail ? ' • 🔲 مصغرة' : ''}`, 1000) : '↩️ تستخدم الترحيبية الافتراضية للتكت' },
             { name: '🔔 المنشنات', value: short(roles, 1000) }
         );
     withNotice(embed, notice);
+    const r1 = [mkBtn(`tk_b:name:${panel.id}:${b.id}`, 'الاسم', ButtonStyle.Primary, '✏️')];
+    if (!menu) r1.push(mkBtn(`tk_b:color:${panel.id}:${b.id}`, 'اللون', ButtonStyle.Primary, '🎨'));
+    r1.push(mkBtn(`tk_b:welcome:${panel.id}:${b.id}`, 'الترحيبية', ButtonStyle.Primary, '👋'),
+        mkBtn(`tk_b:roles:${panel.id}:${b.id}`, 'المنشنات', ButtonStyle.Primary, '🔔'),
+        mkBtn(`tk_b:preview:${panel.id}:${b.id}`, 'معاينة', ButtonStyle.Secondary, '👁️'));
     return {
         embeds: [embed],
         components: [
-            row(mkBtn(`tk_b:name:${panel.id}:${b.id}`, 'الاسم', ButtonStyle.Primary, '✏️'),
-                mkBtn(`tk_b:color:${panel.id}:${b.id}`, 'اللون', ButtonStyle.Primary, '🎨'),
-                mkBtn(`tk_b:welcome:${panel.id}:${b.id}`, 'الترحيبية', ButtonStyle.Primary, '👋'),
-                mkBtn(`tk_b:roles:${panel.id}:${b.id}`, 'المنشنات', ButtonStyle.Primary, '🔔'),
-                mkBtn(`tk_b:preview:${panel.id}:${b.id}`, 'معاينة', ButtonStyle.Secondary, '👁️')),
+            row(...r1),
             row(mkBtn(`tk_b:reset:${panel.id}:${b.id}`, 'افتراضي', ButtonStyle.Secondary, '🔄'),
-                mkBtn(`tk_b:del:${panel.id}:${b.id}`, 'حذف الزر', ButtonStyle.Danger, '🗑️'),
+                mkBtn(`tk_b:del:${panel.id}:${b.id}`, `حذف ${u}`, ButtonStyle.Danger, '🗑️'),
                 mkBtn(`tk_p:btns:${panel.id}`, 'رجوع', ButtonStyle.Secondary, '⬅️'))
         ]
     };
@@ -406,7 +447,7 @@ function pickChannelPayload(title, desc, customId, types, extraBtn, backId) {
 // ───────────────────────── النشر والتحديث ─────────────────────────
 async function publishPanel(guild, panel) {
     if (!panel.channelId) return { ok: false, msg: 'حدد الروم أولاً (زر 📍 الروم).' };
-    if (!Object.keys(panel.buttons).length) return { ok: false, msg: 'أضف زر واحد على الأقل أولاً.' };
+    if (!Object.keys(panel.buttons).length) return { ok: false, msg: `أضف ${unitOf(panel)} واحد على الأقل أولاً.` };
     const channel = guild.channels.cache.get(panel.channelId) || await guild.channels.fetch(panel.channelId).catch(() => null);
     if (!channel || !channel.isTextBased()) return { ok: false, msg: 'الروم المحدد غير موجود أو ما أكدر أرسل بيه.' };
     const payload = buildPanelMessage(guild, panel);
@@ -523,12 +564,23 @@ async function onPanel(i) {
             ]));
         case 'addbtn':
             if (Object.keys(panel.buttons).length >= 25) return i.reply({ content: '❌ وصلت للحد الأقصى (25 زر).', ephemeral: true });
-            return i.showModal(makeModal(`tk_m:addbtn:${pid}`, 'إضافة زر جديد', [
+            return i.showModal(makeModal(`tk_m:addbtn:${pid}`, `إضافة ${unitOf(panel)} جديد`, [
                 { id: 'label', label: 'اسم الزر', required: true, max: 80, placeholder: 'تقديم / استفسار / شكوى...' },
                 { id: 'emoji', label: 'إيموجي الزر (اختياري)', max: 60, placeholder: '🎫' },
-                { id: 'color', label: 'اللون (أزرق/رمادي/أخضر/أحمر)', max: 10, placeholder: 'رمادي' },
+                panel.mode === 'menu'
+                    ? { id: 'description', label: 'الوصف (يظهر تحت الاسم)', max: 100, placeholder: 'مثال: للاستفسارات العامة' }
+                    : { id: 'color', label: 'اللون (أزرق/رمادي/أخضر/أحمر)', max: 10, placeholder: 'رمادي' },
                 { id: 'welcome', label: 'الرسالة الترحيبية (اختياري)', long: true, max: 4000, placeholder: 'فارغ = تستخدم الافتراضية. المتغيرات: {user} {button}...' },
                 { id: 'roles', label: 'ايديات رتب المنشن (اختياري)', max: 400, placeholder: 'فارغ = تستخدم الافتراضية' }
+            ]));
+        case 'mode': {
+            panel.mode = panel.mode === 'menu' ? 'buttons' : 'menu'; save();
+            await i.update(panelPayload(i.guild, panel, `✅ تم تغيير نمط العرض إلى ${panel.mode === 'menu' ? 'قائمة منسدلة 📋' : 'أزرار 🔘'}` + (panel.messageId ? ' (وانحدثت اللوحة بالروم)' : ' — اضغط 📤 نشر/تحديث')));
+            return refreshPublished(i.guild, panel);
+        }
+        case 'ph':
+            return i.showModal(makeModal(`tk_m:ph:${pid}`, 'نص القائمة', [
+                { id: 'text', label: 'النص اللي يظهر على القائمة', value: panel.placeholder || '', required: true, max: 150, placeholder: '🎫 اختر نوع التذكرة...' }
             ]));
         case 'btns': return i.update(buttonsListPayload(panel));
         case 'preview': {
@@ -563,13 +615,14 @@ async function onBtn(i) {
 
     switch (act) {
         case 'name':
-            return i.showModal(makeModal(`tk_m:bname:${pid}:${bid}`, 'اسم الزر', [
-                { id: 'label', label: 'اسم الزر', value: b.label, required: true, max: 80 },
-                { id: 'emoji', label: 'الإيموجي (اختياري)', value: b.emoji, max: 60 }
+            return i.showModal(makeModal(`tk_m:bname:${pid}:${bid}`, `اسم ${unitOf(panel)}`, [
+                { id: 'label', label: `اسم ${unitOf(panel)}`, value: b.label, required: true, max: 80 },
+                { id: 'emoji', label: 'الإيموجي (اختياري)', value: b.emoji, max: 60 },
+                ...(panel.mode === 'menu' ? [{ id: 'description', label: 'الوصف (يظهر تحت الاسم بالقائمة)', value: b.description || '', max: 100, placeholder: 'مثال: للاستفسارات العامة' }] : [])
             ]));
         case 'color': {
             const sel = new StringSelectMenuBuilder().setCustomId(`tk_sel:color:${pid}:${bid}`).setPlaceholder('اختر لون الزر...')
-                .addOptions(Object.entries(COLORS).map(([k, v]) => ({ label: v.label, value: k, emoji: v.emoji, default: b.color === k })));
+                .addOptions(Object.entries(COLORS).map(([k, v]) => ({ label: v.label, value: k, emoji: emojiObj(v.emoji), default: b.color === k })));
             return i.update({
                 embeds: [new EmbedBuilder().setColor(BRAND).setTitle('🎨 | لون الزر').setDescription('اختر اللون الجديد للزر.')],
                 components: [row(sel), row(mkBtn(`tk_sel:btn:${pid}`, 'رجوع', ButtonStyle.Secondary, '⬅️').setCustomId(`tk_b:back:${pid}:${bid}`))]
@@ -635,6 +688,11 @@ async function onModal(i) {
 
     const panel = getPanel(i, pid); if (!panel) return;
 
+    if (kind === 'ph') {
+        panel.placeholder = get('text') || panel.placeholder; save();
+        await respond(i, panelPayload(i.guild, panel, '✅ تم تغيير نص القائمة'));
+        return refreshPublished(i.guild, panel);
+    }
     if (kind === 'pname') { panel.name = get('name') || panel.name; save(); return respond(i, panelPayload(i.guild, panel, '✅ تم تغيير الاسم')); }
     if (kind === 'outer') {
         const r = readEmbed(get);
@@ -659,12 +717,13 @@ async function onModal(i) {
         if (!label) return respond(i, panelPayload(i.guild, panel, '❌ لازم تكتب اسم للزر'));
         const emoji = cleanEmoji(get('emoji'));
         const b = newButton(panel, label, emoji || '', parseColorName(get('color')));
+        if (panel.mode === 'menu') b.description = get('description');
         const wText = get('welcome');
         if (wText) b.welcome = Object.assign({}, panel.welcome, { description: wText });
         const r = parseRoleIds(i.guild, get('roles'));
         b.roles = r.valid;
         panel.buttons[b.id] = b; save();
-        let notice = `✅ تم إضافة الزر ${label}`;
+        let notice = `✅ تم إضافة ${unitOf(panel)} ${label}`;
         if (emoji === null) notice += ' • ⚠️ الإيموجي غير صالح فتم تجاهله';
         if (r.invalid.length) notice += ` • ⚠️ ايديات غير صالحة: ${r.invalid.join(' ')}`;
         await respond(i, buttonPayload(panel, b, notice));
@@ -677,6 +736,7 @@ async function onModal(i) {
     if (kind === 'bname') {
         const label = get('label'); const emoji = cleanEmoji(get('emoji'));
         if (label) b.label = label;
+        if (panel.mode === 'menu') b.description = get('description');
         b.emoji = emoji || '';
         save();
         await respond(i, buttonPayload(panel, b, '✅ تم تعديل الزر' + (emoji === null ? ' • ⚠️ الإيموجي غير صالح فتم تجاهله' : '')));
@@ -706,8 +766,9 @@ function userTickets(guild, g, userId, panelId) {
     return found;
 }
 
-async function onOpen(i, client) {
-    const [, pid, bid] = i.customId.split(':');
+async function onOpen(i, client, selPid, selBid) {
+    const parts = i.customId.split(':');
+    const pid = selPid || parts[1], bid = selBid || parts[2];
     const g = G(i.guildId);
     const panel = g.panels[pid];
     const b = panel && panel.buttons[bid];
@@ -981,6 +1042,13 @@ async function handleInteraction(interaction, client) {
         if (ns === 'tk_rate') return onRate(interaction);
         if (!interaction.inGuild()) return;
         if (ns === 'tk_open') return onOpen(interaction, client || interaction.client);
+        if (ns === 'tk_menu') {
+            const mpid = id.split(':')[1];
+            const mpanel = G(interaction.guildId).panels[mpid];
+            // يرجّع القائمة لشكلها الأصلي عشان العضو يكدر يختار نفس الخيار مرة ثانية
+            if (mpanel && interaction.message) interaction.message.edit({ components: panelComponents(mpanel) }).catch(() => {});
+            return onOpen(interaction, client || interaction.client, mpid, interaction.values[0]);
+        }
         if (ns === 'tk_t' || ns === 'tk_tu' || ns === 'tk_tm') return onTicket(interaction, client || interaction.client);
 
         // باقي الأنظمة: إدارة فقط
