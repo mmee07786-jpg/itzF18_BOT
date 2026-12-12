@@ -94,6 +94,28 @@ function buildRecordContent(rec) {
         `@here`;
 }
 
+// ✅ يحول top_roles (توب -> رتبة) إلى نص مختصر: الرتبة ← من توب X إلى توب Y
+function describeTopRoles(g) {
+    const byRole = new Map();
+    for (const [num, roleId] of Object.entries(g.top_roles || {})) {
+        if (!byRole.has(roleId)) byRole.set(roleId, []);
+        byRole.get(roleId).push(parseInt(num, 10));
+    }
+    const lines = [];
+    for (const [roleId, nums] of byRole) {
+        nums.sort((a, b) => a - b);
+        const ranges = [];
+        let start = nums[0], prev = nums[0];
+        for (let i = 1; i <= nums.length; i++) {
+            if (i < nums.length && nums[i] === prev + 1) { prev = nums[i]; continue; }
+            ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+            start = nums[i]; prev = nums[i];
+        }
+        lines.push(`<@&${roleId}> ← توب ${ranges.join(' و ')}`);
+    }
+    return lines.join('\n');
+}
+
 class RobloxTopAvatarModal extends ModalBuilder {
     constructor() {
         super();
@@ -437,17 +459,20 @@ module.exports = {
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
     // ✅ أوامر رتب التوب (index.js يسجلها تلقائياً من هنا)
+    // الاستخدام: /set-top-role from_top:11 to_top:20 role:@Top Player
     setTopRoleCommand: new SlashCommandBuilder()
         .setName('set-top-role')
-        .setDescription('تعيين رتبة لتوب معين (تنعطى لصاحب التوب تلقائياً)')
-        .addIntegerOption(o => o.setName('top_number').setDescription('رقم التوب (1-20)').setRequired(true).setMinValue(1).setMaxValue(20))
-        .addRoleOption(o => o.setName('role').setDescription('الرتبة').setRequired(true))
+        .setDescription('تعيين رتبة لمجموعة توبات (من توب .. إلى توب ..) وتنعطى تلقائياً')
+        .addIntegerOption(o => o.setName('from_top').setDescription('من توب (مثال: 11)').setRequired(true).setMinValue(1).setMaxValue(20))
+        .addIntegerOption(o => o.setName('to_top').setDescription('إلى توب (مثال: 20)').setRequired(true).setMinValue(1).setMaxValue(20))
+        .addRoleOption(o => o.setName('role').setDescription('الرتبة اللي تنعطى لهذي التوبات').setRequired(true))
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
     removeTopRoleCommand: new SlashCommandBuilder()
         .setName('remove-top-role')
-        .setDescription('إزالة رتبة توب معين')
-        .addIntegerOption(o => o.setName('top_number').setDescription('رقم التوب (1-20)').setRequired(true).setMinValue(1).setMaxValue(20))
+        .setDescription('إزالة رتبة من توب أو مجموعة توبات')
+        .addIntegerOption(o => o.setName('from_top').setDescription('من توب').setRequired(true).setMinValue(1).setMaxValue(20))
+        .addIntegerOption(o => o.setName('to_top').setDescription('إلى توب (فارغ = نفس توب البداية)').setRequired(false).setMinValue(1).setMaxValue(20))
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
     // ✅ أوامر RAID RECORD
@@ -623,53 +648,88 @@ module.exports = {
         await interaction.editReply({ content: text, components: [] });
     },
 
+    // ✅ /set-top-role from_top to_top role
+    // مثال: from_top=11 to_top=20 role=Top Player  |  from_top=1 to_top=10 role=Super Player
+    // لو كتب الرقمين معكوسين (من 20 إلى 11) يصححهم البوت تلقائياً
     async handleSetTopRole(interaction) {
         if (!BYPASS_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
         }
         const gid = interaction.guildId;
-        const num = interaction.options.getInteger('top_number');
+        let from = interaction.options.getInteger('from_top');
+        let to = interaction.options.getInteger('to_top');
+        if (from > to) [from, to] = [to, from];
         const role = interaction.options.getRole('role');
+
         const data = loadRaidData();
         if (!data[gid]) data[gid] = newGuildData();
         if (!data[gid].top_roles) data[gid].top_roles = {};
 
-        data[gid].top_roles[num.toString()] = role.id;
+        // نحفظ الرتب القديمة عشان لو صارت بلا توبات ننشلها من أصحابها
+        const previousRoles = new Set(Object.values(data[gid].top_roles));
+        for (let n = from; n <= to; n++) data[gid].top_roles[n.toString()] = role.id;
         saveRaidData(data);
 
-        await interaction.reply({ content: `✅ | تم تعيين ${role} للتوب رقم \`${num}\``, ephemeral: true, allowedMentions: { parse: [] } });
+        let warn = '';
+        const me = interaction.guild.members.me;
+        if (role.managed || (me && role.position >= me.roles.highest.position)) {
+            warn = "\n⚠️ | هذي الرتبة أعلى من رتبة البوت (أو رتبة بوت)، ما راح يقدر يعطيها. ارفع رتبة البوت فوقها.";
+        }
+
+        await interaction.reply({
+            content: `✅ | تم تعيين ${role} للتوبات من \`${from}\` إلى \`${to}\` (${to - from + 1} توب)\nراح تنعطى وتنشال تلقائياً مع كل تحديث للرايدات.\n\n📋 **الإعدادات الحالية:**\n${describeTopRoles(data[gid])}${warn}`,
+            ephemeral: true,
+            allowedMentions: { parse: [] }
+        });
         await module.exports.syncTopRoles(interaction.guild).catch(e => console.error("خطأ في syncTopRoles:", e));
+        await module.exports.cleanOrphanRoles(interaction.guild, previousRoles).catch(e => console.error("خطأ في cleanOrphanRoles:", e));
     },
 
+    // ✅ /remove-top-role from_top [to_top]
     async handleRemoveTopRole(interaction) {
         if (!BYPASS_IDS.has(interaction.user.id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
             await interaction.reply({ content: "❌ | ليس لديك صلاحية!", ephemeral: true });
             return;
         }
         const gid = interaction.guildId;
-        const num = interaction.options.getInteger('top_number');
+        let from = interaction.options.getInteger('from_top');
+        let to = interaction.options.getInteger('to_top');
+        if (to === null || to === undefined) to = from;
+        if (from > to) [from, to] = [to, from];
+
         const data = loadRaidData();
-
-        if (data[gid] && data[gid].top_roles && data[gid].top_roles[num.toString()]) {
-            const roleId = data[gid].top_roles[num.toString()];
-            delete data[gid].top_roles[num.toString()];
-            saveRaidData(data);
-
-            await interaction.deferReply({ ephemeral: true });
-            const role = interaction.guild.roles.cache.get(roleId);
-            if (role) {
-                for (const m of role.members.values()) {
-                    await m.roles.remove(role).catch(() => {});
-                }
+        const roles = (data[gid] && data[gid].top_roles) || {};
+        const removed = [];
+        const affected = new Set();
+        for (let n = from; n <= to; n++) {
+            const key = n.toString();
+            if (roles[key]) {
+                affected.add(roles[key]);
+                delete roles[key];
+                removed.push(n);
             }
-            await interaction.editReply({ content: `✅ | تم إزالة رتبة التوب رقم \`${num}\`` });
+        }
+
+        if (!removed.length) {
+            await interaction.reply({ content: `❌ | ما في رتبة مسجلة للتوبات من \`${from}\` إلى \`${to}\`.`, ephemeral: true });
             return;
         }
-        await interaction.reply({ content: `❌ | ما في رتبة مسجلة للتوب رقم \`${num}\`.`, ephemeral: true });
+        saveRaidData(data);
+
+        await interaction.deferReply({ ephemeral: true });
+        await module.exports.syncTopRoles(interaction.guild).catch(e => console.error("خطأ في syncTopRoles:", e));
+        await module.exports.cleanOrphanRoles(interaction.guild, affected).catch(e => console.error("خطأ في cleanOrphanRoles:", e));
+
+        const left = describeTopRoles(data[gid]);
+        await interaction.editReply({
+            content: `✅ | تم إزالة الرتب من التوبات: \`${removed.join(', ')}\`` + (left ? `\n\n📋 **المتبقي:**\n${left}` : ''),
+            allowedMentions: { parse: [] }
+        });
     },
 
-    // يعطي الرتبة لصاحب التوب ويشيلها من غيره
+    // يعطي الرتبة لأصحاب التوبات المحددة ويشيلها من غيرهم
+    // (الرتبة الواحدة ممكن تغطي عدة توبات، فنحسب أصحابها كلهم مرة وحدة)
     async syncTopRoles(guild) {
         const data = loadRaidData();
         const g = data[guild.id];
@@ -680,22 +740,45 @@ module.exports = {
             .filter(([u, c]) => !blacklist.includes(u) && c > 0)
             .sort((a, b) => b[1] - a[1]);
 
+        // رتبة -> مجموعة الأعضاء اللي لازم تكون عندهم
+        const wanted = new Map();
+        for (const [num, roleId] of Object.entries(g.top_roles)) {
+            if (!wanted.has(roleId)) wanted.set(roleId, new Set());
+            const entry = sorted[parseInt(num, 10) - 1];
+            if (entry) wanted.get(roleId).add(entry[0]);
+        }
+
         await guild.members.fetch().catch(() => {});
 
-        for (const [num, roleId] of Object.entries(g.top_roles)) {
+        for (const [roleId, targets] of wanted) {
             const role = guild.roles.cache.get(roleId);
             if (!role) continue;
-            const entry = sorted[parseInt(num, 10) - 1];
-            const targetId = entry ? entry[0] : null;
 
             for (const m of role.members.values()) {
-                if (m.id !== targetId) await m.roles.remove(role).catch(() => {});
+                if (!targets.has(m.id)) await m.roles.remove(role).catch(() => {});
             }
-            if (targetId) {
-                const member = guild.members.cache.get(targetId) || await guild.members.fetch(targetId).catch(() => null);
+            for (const uid of targets) {
+                const member = guild.members.cache.get(uid) || await guild.members.fetch(uid).catch(() => null);
                 if (member && !member.roles.cache.has(roleId)) {
                     await member.roles.add(role).catch(() => {});
                 }
+            }
+        }
+    },
+
+    // ينشل الرتب اللي ما عادت مربوطة بأي توب (بعد تغيير أو إزالة)
+    async cleanOrphanRoles(guild, roleIds) {
+        const data = loadRaidData();
+        const used = new Set(Object.values((data[guild.id] && data[guild.id].top_roles) || {}));
+        const orphans = [...roleIds].filter(id => !used.has(id));
+        if (!orphans.length) return;
+
+        await guild.members.fetch().catch(() => {});
+        for (const id of orphans) {
+            const role = guild.roles.cache.get(id);
+            if (!role) continue;
+            for (const m of role.members.values()) {
+                await m.roles.remove(role).catch(() => {});
             }
         }
     },
