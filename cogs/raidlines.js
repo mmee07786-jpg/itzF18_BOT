@@ -14,7 +14,7 @@ const DATA_FILE = path.join(__dirname, '..', 'data', 'raidlines.json');
 const TOTAL = 70;                   // عدد الاينات
 const PER_BLOCK = 10;               // كل كم لاين يجي فاصل
 const DEFAULT_PING = '@everyone @here';
-const TEMP_MS = 3000;               // رسائل الخطأ + أمر !q تنحذف بعد 3 ثواني
+const TEMP_MS = 3000;               // رسائل الخطأ + أمر q تنحذف بعد 3 ثواني
 const MEMBER_COOLDOWN_MS = 10000;   // انتظار 10 ثواني بين لاين ولاين للعضو
 const cooldowns = new Map();        // guildId:userId -> وقت ما يكدر يحجز قبله
 
@@ -54,10 +54,10 @@ function buildEmbed(g) {
       {
         name: '📖 How to use',
         value:
-          `\`!q67\` → reserve your own line (members, 10s cooldown)\n` +
-          `\`!q1 @user\` → put a member in a line (admins)\n` +
-          `\`!q @user\` → remove a member from the list (admins)\n` +
-          `\`!q4 name\` → use a plain-text name (admins)`,
+          `\`q67\` → reserve your own line (members, 10s cooldown)\n` +
+          `\`q1 @user\` → put a member in a line (admins)\n` +
+          `\`q @user\` → remove a member from the list (admins)\n` +
+          `\`q4 name\` → use a plain-text name (admins)`,
       },
       {
         name: '🔐 Who can use it',
@@ -125,18 +125,42 @@ function isAdmin(i) {
   return i.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
 }
 
-// ---------- أوامر !q ----------
-// العضو:  !q67        → يحجز لاينه بنفسه (كل 10 ثواني، وما يكدر يشيل)
-// الإدارة: !q1 @user   → يحط العضو بلاين 1
-//          !q1         → يحط نفسه
-//          !q @user    → يشيل العضو من القائمة
+// ---------- أوامر q (بدون علامة !) ----------
+// العضو:  q67        → يحجز لاينه بنفسه (كل 10 ثواني، وما يكدر يشيل)
+// الإدارة: q1 @user   → يحط العضو بلاين 1
+//          q1         → يحط نفسه
+//          q @user    → يشيل العضو من القائمة
+// ترجع false إذا الرسالة كلام عادي، حتى تكمل باقي الأنظمة شغلها
 async function handleMessage(message) {
   if (!message.guild || message.author.bot) return false;
 
-  const m = message.content.trim().match(/^!q(\d{1,2})?(?:\s+([\s\S]+))?$/i);
+  const m = message.content.trim().match(/^q(\d{1,2})?(?:[ \t]+(.+))?$/i);
   if (!m) return false;
 
-  // رد مؤقت: ينحذف هو وأمر !q بعد 3 ثواني
+  const num = m[1] ? parseInt(m[1], 10) : null;
+  const extra = (m[2] || '').trim();
+  // المنشن من نص الرسالة فقط (حتى الرد على رسالة شخص ما ينحسب منشن)
+  const mention = extra.match(/<@!?(\d+)>/);
+  const isStaff = message.member?.permissions.has(PermissionFlagsBits.ManageGuild);
+
+  // "q" لحالها كلام عادي
+  if (num === null && !extra) return false;
+  // العضو: "q1 كلام" أو "q كلام" بدون منشن = كلام عادي
+  if (!isStaff && !mention && (extra || num === null)) return false;
+
+  const db = load();
+  const g = getGuild(db, message.guildId);
+
+  // "q كلام" من الإداري: أمر حذف بس إذا منشن/آيدي أو اسم موجود بالقائمة
+  if (num === null && !mention && !/^\d{15,20}$/.test(extra)) {
+    const exists = Object.values(g.lines).some(v => String(v).toLowerCase() === extra.toLowerCase());
+    if (!exists) return false;
+  }
+
+  // سيرفر ما مستخدم اللاينات: ما نزعج الأعضاء
+  if (!isStaff && !g.messageId) return false;
+
+  // رد مؤقت: ينحذف هو وأمر q بعد 3 ثواني
   const reply = async (content) => {
     const sent = await message.reply({ content, allowedMentions: { parse: [], repliedUser: false } }).catch(() => null);
     setTimeout(() => {
@@ -145,19 +169,12 @@ async function handleMessage(message) {
     }, TEMP_MS);
   };
 
-  const isStaff = message.member?.permissions.has(PermissionFlagsBits.ManageGuild);
-  const num = m[1] ? parseInt(m[1], 10) : null;
-  const target = message.mentions.users.first();
-  const extra = (m[2] || '').trim();
-
-  // العضو العادي: بس يحجز لاينه (!q67) بدون منشن/اسم. أي شي ثاني للإدارة فقط
-  if (!isStaff && (num === null || extra || target)) {
-    await reply('❌ هذا الأمر للإدارة فقط.\nتكدر تحجز لاينك بس: `!q67`');
+  // العضو العادي: بس يحجز لاينه (q67). منشن عضو ثاني للإدارة فقط
+  if (!isStaff && (num === null || extra)) {
+    await reply('❌ هذا الأمر للإدارة فقط.\nتكدر تحجز لاينك بس: `q67`');
     return true;
   }
 
-  const db = load();
-  const g = getGuild(db, message.guildId);
   if (!g.messageId) {
     await reply('❌ ما كو رسالة لاينات مرسلة. استخدم /raid-lines send أول.');
     return true;
@@ -196,21 +213,21 @@ async function handleMessage(message) {
 
   // ===== مسار الإدارة =====
   const selfVal = `<@${message.author.id}>`;
-  const val = target
-    ? `<@${target.id}>`
-    : (extra ? parseValue(extra) : (num !== null ? selfVal : null));
+  const val = mention
+    ? `<@${mention[1]}>`
+    : (extra ? parseValue(extra) : selfVal);
 
   // رفض "@" لحاله أو منشن مو صحيح (ما انحل لعضو)
-  if (!val || (!target && val.startsWith('@'))) {
-    await reply('❌ منشن العضو أو اكتب اسمه.\nمثال: `!q1 @user` أو `!q @user`');
+  if (!val || (!mention && val.startsWith('@'))) {
+    await reply('❌ منشن العضو أو اكتب اسمه.\nمثال: `q1 @user` أو `q @user`');
     return true;
   }
 
   if (num !== null) {
-    // إضافة: !q1 @user
+    // إضافة: q1 @user
     g.lines[num] = val;
   } else {
-    // حذف: !q @user (يشيله من كل الاينات)
+    // حذف: q @user (يشيله من كل الاينات)
     let removed = 0;
     for (const [k, v] of Object.entries(g.lines)) {
       if (String(v).toLowerCase() === val.toLowerCase()) {
@@ -340,7 +357,7 @@ module.exports = {
   // ---------- الأزرار ----------
   async handleComponent(interaction) {
     if (!interaction.isButton()) {
-      return interaction.reply({ content: 'ℹ️ انلغت هذي النافذة. استخدم `!q1 @user` و `!q @user`.', ephemeral: true });
+      return interaction.reply({ content: 'ℹ️ انلغت هذي النافذة. استخدم `q1 @user` و `q @user`.', ephemeral: true });
     }
 
     // زر: Clear All (يطلب تأكيد)
@@ -377,7 +394,7 @@ module.exports = {
 
     // أي زر قديم (مثل rl_edit)
     return interaction.reply({
-      content: 'ℹ️ هذا الزر انلغى. استخدم `!q1 @user` للإضافة و `!q @user` للحذف.',
+      content: 'ℹ️ هذا الزر انلغى. استخدم `q1 @user` للإضافة و `q @user` للحذف.',
       ephemeral: true,
     });
   },
