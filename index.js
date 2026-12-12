@@ -204,14 +204,14 @@ client.on('messageCreate', async message => {
         return;
     }
 
-    // ✅ أوامر لاينات الرايد: !q1 @user (إضافة) / !q @user (حذف)
-    if (message.guild && /^!q(\d{1,2})?(\s|$)/i.test(message.content)) {
+    // ✅ أوامر لاينات الرايد بدون علامة: q1 @user (إضافة) / q @user (حذف)
+    // إذا الرسالة كلام عادي ترجع false وتكمل لباقي الأنظمة
+    if (message.guild && /^q(\d{1,2})?(\s|$)/i.test(message.content.trim())) {
         try {
-            await raidLinesModule.handleMessage(message);
+            if (await raidLinesModule.handleMessage(message)) return;
         } catch (e) {
-            console.error("خطأ في أوامر لاينات الرايد (!q):", e);
+            console.error("خطأ في أوامر لاينات الرايد (q):", e);
         }
-        return;
     }
 
     // ✅ عداد الرسائل + أمر !id
